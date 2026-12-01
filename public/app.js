@@ -1,7 +1,8 @@
 import { ballot } from "./data.js";
 
-import { BALLON_DOR, POINTS, validTrio } from "./ballon-dor.js";
+import { BALLON_DOR, validTrio } from "./ballon-dor.js";
 
+const rankLabels = ["Premier", "Deuxième", "Troisième"];
 const app = document.querySelector("#app");
 const params = new URLSearchParams(window.location.search);
 const demoMode = false;
@@ -160,14 +161,14 @@ function renderCategory(item, index) {
     const ordinal = String(nomineeIndex + 1).padStart(2, "0");
     const portrait = `<span class="nominee-avatar" aria-hidden="true">${candidate.photoUrl ? `<img src="${escapeHtml(candidate.photoUrl)}" alt="" loading="lazy">` : `<span>${escapeHtml(candidate.name.trim().slice(0,1).toUpperCase() || "?")}</span>`}</span><span class="nominee-copy"><span class="nominee-tag">NOMINÉ · ${ordinal}</span><span class="candidate-name">${escapeHtml(candidate.name)}</span><span class="nominee-subtitle">${escapeHtml(item.title)}</span></span>`;
     if (item.id === BALLON_DOR) {
-      const options = POINTS.map((points, i) =>
-        `<option value="${i + 1}">${i + 1}${i ? "e" : "er"} · ${points} ${points === 1 ? "point" : "points"}</option>`
+      const options = rankLabels.map((label, i) =>
+        `<option value="${i + 1}">${label}</option>`
       ).join("");
       return `<div class="candidate nominee-glass" data-nominee="${candidate.id}"><span class="candidate-inner">${portrait}</span><label class="nominee-footer">Place de ${escapeHtml(candidate.name)} <select data-rank="${candidate.id}" aria-label="Place de ${escapeHtml(candidate.name)}"><option value="">Hors du trio</option>${options}</select></label></div>`;
     }
     return `<label class="candidate nominee-glass"><input type="radio" name="${item.id}" value="${candidate.id}" aria-label="${escapeHtml(candidate.name)} — ${escapeHtml(item.title)}"><span class="candidate-inner">${portrait}<span class="pick-mark" aria-hidden="true">✓</span></span><span class="nominee-footer"><span class="nominee-action">Sélectionner ce nominé</span><span class="nominee-selected">Sélectionné sur votre bulletin</span></span></label>`;
   }).join("");
-  return `<section class="category-card" aria-labelledby="title-${item.id}"><div class="category-head"><div class="category-title-wrap"><span class="category-number">${String(index + 1).padStart(2, "0")}</span><div><h3 class="category-title" id="title-${item.id}">${escapeHtml(item.title)}</h3><p class="category-prompt">${item.id === BALLON_DOR ? "Classe trois joueurs différents. Le premier reçoit 10 points, le deuxième 5 et le troisième 1." : "Choisissez un nominé dans cette catégorie"}</p></div></div><span class="category-state" data-state="${item.id}">Sélection requise</span></div><div class="candidate-grid">${nomineeCards}</div></section>`;
+  return `<section class="category-card" aria-labelledby="title-${item.id}"><div class="category-head"><div class="category-title-wrap"><span class="category-number">${String(index + 1).padStart(2, "0")}</span><div><h3 class="category-title" id="title-${item.id}">${escapeHtml(item.title)}</h3><p class="category-prompt">${item.id === BALLON_DOR ? "Classe trois joueurs différents par ordre de préférence." : "Choisissez un nominé dans cette catégorie"}</p></div></div><span class="category-state" data-state="${item.id}">Sélection requise</span></div><div class="candidate-grid">${nomineeCards}</div></section>`;
 }
 
 function renderBallot(data, isDemo = false) {
@@ -193,7 +194,7 @@ function renderBallot(data, isDemo = false) {
   const readSelections = () => Object.fromEntries(categories.map((category) => [
     category.id,
     category.id === BALLON_DOR
-      ? POINTS.map((_, index) => ranks.find(select => Number(select.value) === index + 1)?.dataset.rank || "")
+      ? rankLabels.map((_, index) => ranks.find(select => Number(select.value) === index + 1)?.dataset.rank || "")
       : form.querySelector(`input[name="${category.id}"]:checked`)?.value || "",
   ]));
   const updateProgress = () => {
