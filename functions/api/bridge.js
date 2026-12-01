@@ -1,5 +1,7 @@
 import { ballot } from "../../public/data.js";
 
+import { BALLON_DOR, POINTS, validTrio } from "../../public/ballon-dor.js";
+
 const SESSION_LIFETIME_MS = 20 * 60 * 1000;
 const TEST_LINK_LIFETIME_MS = 60 * 60 * 1000;
 
@@ -164,6 +166,23 @@ async function ensureSchema(db) {
   await db.batch(defaults.map(([key, value]) => db.prepare(
     "INSERT OR IGNORE INTO settings (key, value) VALUES (?, ?)",
   ).bind(key, value)));
+
+  // Existing invitations store a copy of the closing date.
+  const previousDeadline = "2026-12-01T23:59:59.000Z";
+  const migration = "extended_deadline_20261211";
+  if (!await db.prepare("SELECT value FROM settings WHERE key = ?").bind(migration).first()) {
+    await db.batch([
+      db.prepare(`UPDATE invite_links SET expires_at = ? WHERE expires_at = ? AND used = 0
+        AND voter_id IN (SELECT id FROM voters WHERE active = 1 AND voted = 0 AND is_test = 0)
+        AND (SELECT value FROM settings WHERE key = 'closes_at') = ?`)
+        .bind(ballot.closesAt, previousDeadline, previousDeadline),
+      db.prepare("UPDATE settings SET value = ? WHERE key = 'closing_date' AND value = '2026-12-01' AND (SELECT value FROM settings WHERE key = 'closes_at') = ?")
+        .bind(ballot.closingDate, previousDeadline),
+      db.prepare("UPDATE settings SET value = ? WHERE key = 'closes_at' AND value = ?")
+        .bind(ballot.closesAt, previousDeadline),
+      db.prepare("INSERT OR IGNORE INTO settings (key, value) VALUES (?, '1')").bind(migration),
+    ]);
+  }
 }
 
 async function getSettings(db) {
@@ -182,6 +201,12 @@ function validateSelections(selections, categories) {
   if (!selections || typeof selections !== "object" || Array.isArray(selections)) return "Le bulletin est incomplet.";
   if (Object.keys(selections).length !== categories.length) return "Choisis un nominé dans chaque catégorie.";
   for (const category of categories) {
+    if (category.id === BALLON_DOR) {
+      if (!validTrio(selections[category.id], category.nominees)) {
+        return "Classe trois joueurs différents au Ballon d’Or, puis envoie ton bulletin.";
+      }
+      continue;
+    }
     if (typeof selections[category.id] !== "string" || !category.nominees.some((nominee) => nominee.id === selections[category.id])) {
       return `Le choix de « ${category.title} » est invalide.`;
     }
@@ -612,22 +637,42 @@ async function adminResults(db, env, input, request) {
   const settings = await getSettings(db);
   const catalog = catalogFromSettings(settings);
   const rows = await db.prepare('SELECT answers_json FROM ballots WHERE is_test = 0').all();
-  const counts = new Map();
-  for (const category of catalog.categories) counts.set(category.id, new Map(category.nominees.map((nominee) => [nominee.id, 0])));
+  const ranked = catalog.categories.find(category => category.id === BALLON_DOR);
+  const counts = new Map(catalog.categories.map(category => [category.id,
+    new Map(category.nominees.map(nominee => [nominee.id, {
+      ...nominee, votes: 0, points: 0, places: [0, 0, 0], singleChoices: 0,
+    }]))
+  ]));
+  let singleChoiceBallots = 0;
   for (const row of rows.results || []) {
     let selections;
     try { selections = JSON.parse(row.answers_json); } catch { continue; }
-    for (const [categoryId, nomineeId] of Object.entries(selections || {})) {
-      const categoryCounts = counts.get(categoryId);
-      if (categoryCounts?.has(nomineeId)) categoryCounts.set(nomineeId, categoryCounts.get(nomineeId) + 1);
+    for (const [id, choice] of Object.entries(selections || {})) {
+      const nominees = counts.get(id);
+      if (!nominees) continue;
+      if (id !== BALLON_DOR) {
+        const nominee = nominees.get(choice);
+        if (nominee) nominee.votes++;
+      } else if (validTrio(choice, ranked.nominees)) {
+        choice.forEach((nomineeId, index) => {
+          const nominee = nominees.get(nomineeId);
+          nominee.votes++;
+          nominee.places[index]++;
+          nominee.points += POINTS[index];
+        });
+      } else if (nominees.has(choice)) {
+        nominees.get(choice).singleChoices++;
+        singleChoiceBallots++;
+      }
     }
   }
   return reply({
-    ok: true, totalBallots: (rows.results || []).length,
-    categories: catalog.categories.map((category) => ({
-      id: category.id, title: category.title,
-      nominees: category.nominees.map((nominee) => ({ id: nominee.id, name: nominee.name, votes: counts.get(category.id)?.get(nominee.id) || 0 })),
-    })),
+    ok: true, totalBallots: (rows.results || []).length, singleChoiceBallots,
+    categories: catalog.categories.map(category => {
+      const nominees = Array.from(counts.get(category.id).values());
+      if (category.id === BALLON_DOR) nominees.sort((a, b) => b.points - a.points);
+      return { id: category.id, title: category.title, nominees };
+    }),
   });
 }
 async function claimInvite(db, input) {

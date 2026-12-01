@@ -1,5 +1,7 @@
 import { ballot } from "./data.js";
 
+import { BALLON_DOR, POINTS, validTrio } from "./ballon-dor.js";
+
 const app = document.querySelector("#app");
 const params = new URLSearchParams(window.location.search);
 const demoMode = false;
@@ -123,7 +125,7 @@ function playBallAnimation(direction) {
 }
 
 function formatDeadline(value) {
-  if (!value) return "Clôture le 1er décembre 2026 à 23:59:59 GMT";
+  if (!value) return "Clôture le 11 décembre 2026 à 23:59:59 UTC";
   const date = new Date(value);
   if (Number.isNaN(date.getTime())) return "Date de clôture à définir";
   return `Clôture le ${new Intl.DateTimeFormat("fr-FR", { dateStyle: "medium", timeStyle: "medium", timeZone: "Africa/Abidjan" }).format(date)} (Abidjan)`;
@@ -156,9 +158,16 @@ function renderVerification() {
 function renderCategory(item, index) {
   const nomineeCards = item.nominees.map((candidate, nomineeIndex) => {
     const ordinal = String(nomineeIndex + 1).padStart(2, "0");
-    return `<label class="candidate nominee-glass"><input type="radio" name="${item.id}" value="${candidate.id}" aria-label="${escapeHtml(candidate.name)} — ${escapeHtml(item.title)}"><span class="candidate-inner"><span class="nominee-avatar" aria-hidden="true">${candidate.photoUrl ? `<img src="${escapeHtml(candidate.photoUrl)}" alt="" loading="lazy">` : `<span>${escapeHtml(candidate.name.trim().slice(0,1).toUpperCase() || "?")}</span>`}</span><span class="nominee-copy"><span class="nominee-tag">NOMINÉ · ${ordinal}</span><span class="candidate-name">${escapeHtml(candidate.name)}</span><span class="nominee-subtitle">${escapeHtml(item.title)}</span></span><span class="pick-mark" aria-hidden="true">✓</span></span><span class="nominee-footer"><span class="nominee-action">Sélectionner ce nominé</span><span class="nominee-selected">Sélectionné sur votre bulletin</span></span></label>`;
+    const portrait = `<span class="nominee-avatar" aria-hidden="true">${candidate.photoUrl ? `<img src="${escapeHtml(candidate.photoUrl)}" alt="" loading="lazy">` : `<span>${escapeHtml(candidate.name.trim().slice(0,1).toUpperCase() || "?")}</span>`}</span><span class="nominee-copy"><span class="nominee-tag">NOMINÉ · ${ordinal}</span><span class="candidate-name">${escapeHtml(candidate.name)}</span><span class="nominee-subtitle">${escapeHtml(item.title)}</span></span>`;
+    if (item.id === BALLON_DOR) {
+      const options = POINTS.map((points, i) =>
+        `<option value="${i + 1}">${i + 1}${i ? "e" : "er"} · ${points} ${points === 1 ? "point" : "points"}</option>`
+      ).join("");
+      return `<div class="candidate nominee-glass" data-nominee="${candidate.id}"><span class="candidate-inner">${portrait}</span><label class="nominee-footer">Place de ${escapeHtml(candidate.name)} <select data-rank="${candidate.id}" aria-label="Place de ${escapeHtml(candidate.name)}"><option value="">Hors du trio</option>${options}</select></label></div>`;
+    }
+    return `<label class="candidate nominee-glass"><input type="radio" name="${item.id}" value="${candidate.id}" aria-label="${escapeHtml(candidate.name)} — ${escapeHtml(item.title)}"><span class="candidate-inner">${portrait}<span class="pick-mark" aria-hidden="true">✓</span></span><span class="nominee-footer"><span class="nominee-action">Sélectionner ce nominé</span><span class="nominee-selected">Sélectionné sur votre bulletin</span></span></label>`;
   }).join("");
-  return `<section class="category-card" aria-labelledby="title-${item.id}"><div class="category-head"><div class="category-title-wrap"><span class="category-number">${String(index + 1).padStart(2, "0")}</span><div><h3 class="category-title" id="title-${item.id}">${escapeHtml(item.title)}</h3><p class="category-prompt">Choisissez un nominé dans cette catégorie</p></div></div><span class="category-state" data-state="${item.id}">Sélection requise</span></div><div class="candidate-grid">${nomineeCards}</div></section>`;
+  return `<section class="category-card" aria-labelledby="title-${item.id}"><div class="category-head"><div class="category-title-wrap"><span class="category-number">${String(index + 1).padStart(2, "0")}</span><div><h3 class="category-title" id="title-${item.id}">${escapeHtml(item.title)}</h3><p class="category-prompt">${item.id === BALLON_DOR ? "Classe trois joueurs différents. Le premier reçoit 10 points, le deuxième 5 et le troisième 1." : "Choisissez un nominé dans cette catégorie"}</p></div></div><span class="category-state" data-state="${item.id}">Sélection requise</span></div><div class="candidate-grid">${nomineeCards}</div></section>`;
 }
 
 function renderBallot(data, isDemo = false) {
@@ -169,7 +178,7 @@ function renderBallot(data, isDemo = false) {
     ? `<footer class="site-footer"><span>Aperçu public — aucun bulletin n’est collecté.</span></footer>`
     : `<footer class="site-footer"><span>Les bulletins sont conservés dans un fichier maître privé.</span><a href="./admin.html">Espace organisateur</a></footer>`;
   const heroBallArt = `<div class="hero-ball-stage" aria-hidden="true"><div class="hero-ball-halo"></div><div class="hero-ball-orbit"></div><svg class="hero-ball" viewBox="0 0 220 220"><defs><radialGradient id="heroBallSurface" cx="32%" cy="25%"><stop stop-color="#fff"/><stop offset=".48" stop-color="#f5f5f3"/><stop offset=".82" stop-color="#d6d8dc"/><stop offset="1" stop-color="#858b94"/></radialGradient><clipPath id="heroBallClip"><circle cx="110" cy="110" r="91"/></clipPath></defs><circle cx="110" cy="110" r="92" fill="url(#heroBallSurface)" stroke="#f5f5f5" stroke-width="2"/><g clip-path="url(#heroBallClip)" fill="#090a0c" stroke="#f7f7f5" stroke-width="5" stroke-linejoin="round"><path d="m110 68 28 20-11 33h-34L82 88z"/><path d="m110 68 8-48 35-20 27 27-11 42-31 19z"/><path d="m82 88-46-9-23-34 20-35 42-4 25 27z"/><path d="m93 121-28 33-43 3-18-34 15-40 40-4z"/><path d="m127 121 28 33 43 3 18-34-15-40-40-4z"/><path d="m93 121 34 0 17 39-13 41-39 15-28-30 1-42z"/></g><ellipse cx="79" cy="53" rx="38" ry="17" fill="#fff" opacity=".36" transform="rotate(-33 79 53)"/><circle cx="110" cy="110" r="91" fill="none" stroke="rgba(255,255,255,.34)" stroke-width="1"/></svg><span class="hero-art-caption">LE PALMARÈS MPL · 2026</span></div>`;
-  app.innerHTML = `${topbar(isDemo ? "Aperçu partagé" : "Vote des supporters", data.title || ballot.title, isDemo ? "./?demo=1" : "./")}<section id="accueil" class="hero"><div class="hero-inner"><div class="hero-copy"><p class="eyebrow">LE RENDEZ-VOUS DES CHAMPIONS</p><h1>Une saison.<br><span>Des légendes.</span></h1><p class="hero-subtitle">Supporters du CLUB MPL 11, exprimez votre voix pour élire les figures marquantes de la saison. Chaque bulletin demeure strictement confidentiel jusqu’à la proclamation officielle.</p><div class="hero-meta"><span><i class="meta-dot"></i>${categories.length} catégories</span><span><i class="meta-dot"></i>${nomineeCount} nominations</span><span class="deadline-meta">${escapeHtml(formatDeadline(data.closesAt))}</span></div></div>${heroBallArt}</div></section><section class="hero-info" aria-label="Calendrier et consignes"><article id="calendrier" class="liquid-glass info-panel"><p class="info-kicker">CALENDRIER OFFICIEL</p><h2>Clôture du scrutin</h2><p class="info-date">${escapeHtml(formatDeadline(data.closesAt))}</p><p class="info-copy">Les bulletins personnels sont accessibles pendant la période de vote indiquée.</p></article><article id="consignes" class="liquid-glass info-panel"><p class="info-kicker blue">CONSIGNES DE VOTE</p><h2>Un choix par catégorie</h2><ul><li>Choisis un nominé dans chaque catégorie.</li><li>Vérifie tes choix avant de soumettre le bulletin.</li><li>Après soumission, ton lien ne pourra plus être réutilisé.</li></ul></article></section><main class="main-wrap">${isDemo ? previewRibbon : ""}<section class="progress-panel" aria-label="Progression du bulletin"><div class="progress-copy"><span class="progress-title">Ton palmarès</span><span id="progress-count" class="progress-count">0 catégorie sur ${categories.length} complétée</span></div><div class="progress-track" role="progressbar" aria-label="Catégories complétées" aria-valuemin="0" aria-valuemax="${categories.length}" aria-valuenow="0"><div id="progress-fill" class="progress-fill"></div></div><span id="progress-badge" class="progress-badge">0 / ${categories.length}</span></section><div class="section-heading"><div><p class="section-kicker">LE CHOIX DES SUPPORTERS</p><h2>Choisissez vos lauréats par catégorie</h2><p>Sélectionnez un nominé dans chaque catégorie avant de valider votre bulletin.</p></div><span class="section-counter">${String(categories.length).padStart(2, "0")} CATÉGORIES</span></div><form id="vote-form" novalidate><div class="category-list">${categories.map(renderCategory).join("")}</div><div class="form-message" id="form-message" role="alert"></div><div id="soumission" class="submit-area"><p class="submit-note">${isDemo ? "La confirmation sera simulée dans cette maquette; aucun vote réel ne sera enregistré." : "Après l’envoi, ton lien personnel sera désactivé et ne pourra plus servir à voter une deuxième fois."}</p><button class="primary-button" type="submit" id="submit-vote" disabled>Soumettre mon vote<span class="button-arrow" aria-hidden="true">→</span></button></div></form></main>${footer}`;
+  app.innerHTML = `${topbar(isDemo ? "Aperçu partagé" : "Vote des supporters", data.title || ballot.title, isDemo ? "./?demo=1" : "./")}<section id="accueil" class="hero"><div class="hero-inner"><div class="hero-copy"><p class="eyebrow">LE RENDEZ-VOUS DES CHAMPIONS</p><h1>Une saison.<br><span>Des légendes.</span></h1><p class="hero-subtitle">Supporters du CLUB MPL 11, exprimez votre voix pour élire les figures marquantes de la saison. Chaque bulletin demeure strictement confidentiel jusqu’à la proclamation officielle.</p><div class="hero-meta"><span><i class="meta-dot"></i>${categories.length} catégories</span><span><i class="meta-dot"></i>${nomineeCount} nominations</span><span class="deadline-meta">${escapeHtml(formatDeadline(data.closesAt))}</span></div></div>${heroBallArt}</div></section><section class="hero-info" aria-label="Calendrier et consignes"><article id="calendrier" class="liquid-glass info-panel"><p class="info-kicker">CALENDRIER OFFICIEL</p><h2>Clôture du scrutin</h2><p class="info-date">${escapeHtml(formatDeadline(data.closesAt))}</p><p class="info-copy">Les bulletins personnels sont accessibles pendant la période de vote indiquée.</p></article><article id="consignes" class="liquid-glass info-panel"><p class="info-kicker blue">CONSIGNES DE VOTE</p><h2>Comment voter</h2><ul><li>Choisis un nominé par catégorie et classe trois finalistes au Ballon d’Or.</li><li>Vérifie tes choix avant de soumettre le bulletin.</li><li>Après soumission, ton lien ne pourra plus être réutilisé.</li></ul></article></section><main class="main-wrap">${isDemo ? previewRibbon : ""}<section class="progress-panel" aria-label="Progression du bulletin"><div class="progress-copy"><span class="progress-title">Ton palmarès</span><span id="progress-count" class="progress-count">0 catégorie sur ${categories.length} complétée</span></div><div class="progress-track" role="progressbar" aria-label="Catégories complétées" aria-valuemin="0" aria-valuemax="${categories.length}" aria-valuenow="0"><div id="progress-fill" class="progress-fill"></div></div><span id="progress-badge" class="progress-badge">0 / ${categories.length}</span></section><div class="section-heading"><div><p class="section-kicker">LE CHOIX DES SUPPORTERS</p><h2>Choisissez vos lauréats par catégorie</h2><p>Pour le Ballon d’Or, attribuez la première, la deuxième et la troisième place.</p></div><span class="section-counter">${String(categories.length).padStart(2, "0")} CATÉGORIES</span></div><form id="vote-form" novalidate><div class="category-list">${categories.map(renderCategory).join("")}</div><div class="form-message" id="form-message" role="alert"></div><div id="soumission" class="submit-area"><p class="submit-note">${isDemo ? "La confirmation sera simulée dans cette maquette; aucun vote réel ne sera enregistré." : "Après l’envoi, ton lien personnel sera désactivé et ne pourra plus servir à voter une deuxième fois."}</p><button class="primary-button" type="submit" id="submit-vote" disabled>Soumettre mon vote<span class="button-arrow" aria-hidden="true">→</span></button></div></form></main>${footer}`;
 
   const form = document.querySelector("#vote-form");
   const sendButton = document.querySelector("#submit-vote");
@@ -178,13 +187,18 @@ function renderBallot(data, isDemo = false) {
   const progressFill = document.querySelector("#progress-fill");
   const progressBadge = document.querySelector("#progress-badge");
   const progressTrack = document.querySelector(".progress-track");
+  const ranks = Array.from(form.querySelectorAll("select[data-rank]"));
+  const isComplete = (category, choices) => category.id === BALLON_DOR
+    ? validTrio(choices, category.nominees) : Boolean(choices);
   const readSelections = () => Object.fromEntries(categories.map((category) => [
     category.id,
-    form.querySelector(`input[name="${category.id}"]:checked`)?.value || "",
+    category.id === BALLON_DOR
+      ? POINTS.map((_, index) => ranks.find(select => Number(select.value) === index + 1)?.dataset.rank || "")
+      : form.querySelector(`input[name="${category.id}"]:checked`)?.value || "",
   ]));
   const updateProgress = () => {
     const selections = readSelections();
-    const complete = categories.filter((category) => Boolean(selections[category.id])).length;
+    const complete = categories.filter((category) => isComplete(category, selections[category.id])).length;
     const percent = categories.length ? complete / categories.length * 100 : 0;
     progressCount.textContent = `${complete} catégorie${complete > 1 ? "s" : ""} sur ${categories.length} complétée${complete > 1 ? "s" : ""}`;
     const topbarCount = document.querySelector(".topbar-count");
@@ -193,19 +207,29 @@ function renderBallot(data, isDemo = false) {
     progressBadge.textContent = `${complete} / ${categories.length}`;
     progressTrack.setAttribute("aria-valuenow", String(complete));
     categories.forEach((category) => {
-      const completeCategory = Boolean(selections[category.id]);
+      const completeCategory = isComplete(category, selections[category.id]);
       const state = document.querySelector(`[data-state="${category.id}"]`);
-      state.textContent = completeCategory ? "Choix fait" : "À choisir";
+      state.textContent = category.id === BALLON_DOR
+        ? `${selections[category.id].filter(Boolean).length} / 3 classés`
+        : completeCategory ? "Choix fait" : "À choisir";
       state.classList.toggle("selected", completeCategory);
     });
     sendButton.disabled = complete !== categories.length;
   };
 
-  form.addEventListener("change", updateProgress);
+  form.addEventListener("change", event => {
+    const selected = event.target;
+    if (selected.matches("select[data-rank]") && selected.value) {
+      for (const other of ranks) {
+        if (other !== selected && other.value === selected.value) other.value = "";
+      }
+    }
+    updateProgress();
+  });
   form.addEventListener("submit", async (event) => {
     event.preventDefault();
     const selections = readSelections();
-    const missing = categories.find((category) => !selections[category.id]);
+    const missing = categories.find((category) => !isComplete(category, selections[category.id]));
     if (missing) {
       message.textContent = `Il manque ton choix pour « ${missing.title} ».`;
       message.classList.add("visible");
@@ -244,9 +268,9 @@ function applyLiveCatalog(data) {
     if (title) title.textContent = category.title;
     for (const candidate of category.nominees || []) {
       const input = app.querySelector(`input[type="radio"][name="${CSS.escape(category.id)}"][value="${CSS.escape(candidate.id)}"]`);
-      const card = input?.closest(".candidate");
+      const card = input?.closest(".candidate") || app.querySelector(`[data-nominee="${CSS.escape(candidate.id)}"]`);
       if (!card) continue;
-      input.setAttribute("aria-label", candidate.name + " — " + category.title);
+      input?.setAttribute("aria-label", candidate.name + " — " + category.title);
       const name = card.querySelector(".candidate-name");
       const subtitle = card.querySelector(".nominee-subtitle");
       if (name) name.textContent = candidate.name;
