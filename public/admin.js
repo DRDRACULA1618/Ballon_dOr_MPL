@@ -1,3 +1,4 @@
+import { BALLON_DOR } from "./ballon-dor.js";
 const root = document.querySelector("#admin-root");
 let adminSecret = "";
 let state = null;
@@ -61,7 +62,18 @@ function renderResults(data) {
   resultData = data;
   const target = document.querySelector("#results-content");
   if (!target) return;
-  target.innerHTML = `<p class="field-note">${data.totalBallots} bulletin(s) officiel(s) comptabilisé(s). Les réponses individuelles ne sont pas affichées.</p>${data.categories.map((category) => `<section class="result-group"><h3>${escapeHtml(category.title)}</h3>${category.nominees.map((nominee) => `<div class="result-line"><span>${escapeHtml(nominee.name)}</span><strong>${nominee.votes}</strong></div>`).join("")}</section>`).join("")}`;
+  target.innerHTML = `<p class="field-note">${data.totalBallots} bulletin(s) officiel(s) comptabilisé(s).</p>` + data.categories.map(category => {
+    const ranked = category.id === BALLON_DOR;
+    const legacy = ranked && data.singleChoiceBallots
+      ? `<p>${data.singleChoiceBallots} ancien(s) bulletin(s) à choix unique. Ces choix figurent à part, sans points de classement.</p>` : "";
+    const lines = category.nominees.map(nominee => {
+      const score = ranked
+        ? `${nominee.points} pts · 1er × ${nominee.places[0]}, 2e × ${nominee.places[1]}, 3e × ${nominee.places[2]}${nominee.singleChoices ? " · anciens choix : " + nominee.singleChoices : ""}`
+        : nominee.votes;
+      return `<div class="result-line"><span>${escapeHtml(nominee.name)}</span><strong>${score}</strong></div>`;
+    }).join("");
+    return `<section class="result-group"><h3>${escapeHtml(category.title)}</h3>${legacy}${lines}</section>`;
+  }).join("");
   document.querySelector("#export-results").hidden = false;
 }
 
@@ -132,8 +144,13 @@ async function loadResults() {
 }
 function exportResults() {
   if (!resultData) return;
-  const rows = [["Catégorie", "Nominé", "Votes"]];
-  for (const category of resultData.categories) for (const nominee of category.nominees) rows.push([category.title, nominee.name, nominee.votes]);
+  const rows = [["Catégorie", "Nominé", "Votes ou présences dans le trio", "Points", "1er", "2e", "3e", "Anciens choix uniques"]];
+  for (const category of resultData.categories) {
+    for (const nominee of category.nominees) {
+      const details = category.id === BALLON_DOR ? [nominee.points, ...nominee.places, nominee.singleChoices] : ["", "", "", "", ""];
+      rows.push([category.title, nominee.name, nominee.votes, ...details]);
+    }
+  }
   const csv = "\uFEFF" + rows.map((row) => row.map((value) => `"${String(value).replaceAll('"','""')}"`).join(";")).join("\r\n");
   const url = URL.createObjectURL(new Blob([csv], { type:"text/csv;charset=utf-8" }));
   const link = document.createElement("a");
