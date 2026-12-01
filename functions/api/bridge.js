@@ -221,6 +221,33 @@ async function requireAdmin(request, env, input) {
   return { ok: true };
 }
 
+function participantAlias(name) {
+  return String(name || '').trim().normalize('NFC').toLocaleLowerCase('fr');
+}
+
+function withNomineePhotos(categories, rows) {
+  const photosById = new Map(rows.map(row => [row.nominee_id, row]));
+  const photosByAlias = new Map();
+  // Use the same first available portrait that the organizer sees for this alias.
+  for (const category of categories) {
+    for (const nominee of category.nominees) {
+      const alias = participantAlias(nominee.name);
+      const photo = photosById.get(nominee.id);
+      if (alias && photo && !photosByAlias.has(alias)) photosByAlias.set(alias, photo);
+    }
+  }
+  return categories.map(category => ({
+    ...category,
+    nominees: category.nominees.map(nominee => {
+      const photo = photosById.get(nominee.id) || photosByAlias.get(participantAlias(nominee.name));
+      const photoUrl = photo
+        ? '/api/nominee-photo?id=' + encodeURIComponent(photo.nominee_id) + '&v=' + encodeURIComponent(photo.updated_at)
+        : null;
+      return { ...nominee, photoUrl };
+    }),
+  }));
+}
+
 async function adminState(db, env, input, request) {
   const auth = await requireAdmin(request, env, input);
   if (auth.error) return auth.error;
@@ -237,17 +264,10 @@ async function adminState(db, env, input, request) {
   ]);
   const now = Date.now();
   const origin = new URL(request.url).origin;
-  const photoVersions = new Map((photoRows.results || []).map((row) => [row.nominee_id, row.updated_at]));
-  const categories = catalog.categories.map((category) => ({
-    ...category,
-    nominees: category.nominees.map((nominee) => {
-      const version = photoVersions.get(nominee.id);
-      return { ...nominee, photoUrl: version ? '/api/nominee-photo?id=' + encodeURIComponent(nominee.id) + '&v=' + encodeURIComponent(version) : null };
-    }),
-  }));
+  const categories = withNomineePhotos(catalog.categories, photoRows.results || []);
   const aliasesMap = new Map();
   for (const category of categories) for (const nominee of category.nominees) {
-    const key = String(nominee.name || '').trim().normalize('NFC').toLocaleLowerCase('fr');
+    const key = participantAlias(nominee.name);
     const record = aliasesMap.get(key) || { key, name: nominee.name, nomineeIds: [], categoryIds: [], photoUrl: null };
     record.nomineeIds.push(nominee.id);
     record.categoryIds.push(category.id);
@@ -259,7 +279,7 @@ async function adminState(db, env, input, request) {
   const originalById = new Map(originalPhotos.map((row) => [row.nominee_id, row]));
   const aliasNames = new Map();
   for (const category of catalog.categories) for (const nominee of category.nominees) {
-    const key = String(nominee.name || '').trim().normalize('NFC').toLocaleLowerCase('fr');
+    const key = participantAlias(nominee.name);
     if (!aliasNames.has(key)) aliasNames.set(key, nominee.name);
   }
   const libraryAliasKeys = new Set((libraryRows.results || []).map((row) =>
@@ -267,7 +287,7 @@ async function adminState(db, env, input, request) {
   const migratedOriginals = [];
   const migratedKeys = new Set(libraryAliasKeys);
   for (const category of catalog.categories) for (const nominee of category.nominees) {
-    const key = String(nominee.name || '').trim().normalize('NFC').toLocaleLowerCase('fr');
+    const key = participantAlias(nominee.name);
     const original = originalById.get(nominee.id);
     if (!original || migratedKeys.has(key)) continue;
     const id = 'original-' + nominee.id;
@@ -726,14 +746,7 @@ async function getBallot(db, input) {
   }
   const catalog = catalogFromSettings(settings);
   const photoRows = await db.prepare('SELECT nominee_id, updated_at FROM nominee_photos').all();
-  const photoVersions = new Map((photoRows.results || []).map((item) => [item.nominee_id, item.updated_at]));
-  const categories = catalog.categories.map((category) => ({
-    ...category,
-    nominees: category.nominees.map((nominee) => {
-      const version = photoVersions.get(nominee.id);
-      return { ...nominee, photoUrl: version ? '/api/nominee-photo?id=' + encodeURIComponent(nominee.id) + '&v=' + encodeURIComponent(version) : null };
-    }),
-  }));
+  const categories = withNomineePhotos(catalog.categories, photoRows.results || []);
   return reply({ ok: true, title: settings.title || catalog.title || ballot.title, closesAt: settings.closes_at, categories });
 }
 async function submitBallot(db, input) {
