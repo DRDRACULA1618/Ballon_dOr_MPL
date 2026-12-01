@@ -225,7 +225,12 @@ function participantAlias(name) {
   return String(name || '').trim().normalize('NFC').toLocaleLowerCase('fr');
 }
 
-function withNomineePhotos(categories, rows) {
+function withNomineePhotos(categories, rows, gallery) {
+  const assignedPhotos = new Map();
+  for (const photo of gallery) {
+    const alias = participantAlias(photo.assigned_alias);
+    if (alias && !assignedPhotos.has(alias)) assignedPhotos.set(alias, photo);
+  }
   const photosById = new Map(rows.map(row => [row.nominee_id, row]));
   const photosByAlias = new Map();
   // Use the same first available portrait that the organizer sees for this alias.
@@ -239,7 +244,12 @@ function withNomineePhotos(categories, rows) {
   return categories.map(category => ({
     ...category,
     nominees: category.nominees.map(nominee => {
-      const photo = photosById.get(nominee.id) || photosByAlias.get(participantAlias(nominee.name));
+      const alias = participantAlias(nominee.name);
+      const assigned = assignedPhotos.get(alias);
+      if (assigned) {
+        return { ...nominee, photoUrl: '/api/nominee-photo?portrait=' + encodeURIComponent(assigned.id) };
+      }
+      const photo = photosById.get(nominee.id) || photosByAlias.get(alias);
       const photoUrl = photo
         ? '/api/nominee-photo?id=' + encodeURIComponent(photo.nominee_id) + '&v=' + encodeURIComponent(photo.updated_at)
         : null;
@@ -253,18 +263,21 @@ async function adminState(db, env, input, request) {
   if (auth.error) return auth.error;
   const settings = await getSettings(db);
   const catalog = catalogFromSettings(settings);
+  const columns = input.photoMetadataOnly ? "id, source_key, display_name, assigned_alias, created_at"
+    : "id, source_key, display_name, mime_type, data_base64, original_mime_type, original_data_base64, assigned_alias, created_at";
+  const galleryQuery = db.prepare("SELECT " + columns + " FROM photo_library ORDER BY created_at DESC, id");
   const [testStats, liveStats, linkStats, latestLive, linkRows, photoRows, libraryRows] = await Promise.all([
     db.prepare('SELECT COUNT(*) AS total FROM ballots WHERE is_test = 1').first(),
     db.prepare('SELECT COUNT(*) AS total FROM ballots WHERE is_test = 0').first(),
     db.prepare("SELECT COUNT(*) AS total FROM invite_links l JOIN voters v ON v.id = l.voter_id WHERE v.is_test = 0 AND v.active = 1 AND v.voted = 0 AND l.used = 0 AND l.expires_at > ? AND (SELECT value FROM settings WHERE key = 'is_open') = '1'").bind(new Date().toISOString()).first(),
     db.prepare('SELECT MAX(created_at) AS created_at FROM ballots WHERE is_test = 0').first(),
     db.prepare('SELECT v.id AS id, v.name AS name, v.active AS active, v.voted AS voted, l.used AS used, l.expires_at AS expires_at, l.created_at AS created_at, l.token_ciphertext AS token_ciphertext, l.token_iv AS token_iv FROM invite_links l JOIN voters v ON v.id = l.voter_id WHERE v.is_test = 0 ORDER BY l.created_at DESC').all(),
-    db.prepare('SELECT nominee_id, updated_at, mime_type, data_base64 FROM nominee_photos').all(),
-    db.prepare('SELECT id, source_key, display_name, mime_type, data_base64, original_mime_type, original_data_base64, assigned_alias, created_at FROM photo_library ORDER BY created_at DESC').all(),
+    db.prepare('SELECT nominee_id, updated_at FROM nominee_photos').all(),
+    galleryQuery.all(),
   ]);
   const now = Date.now();
   const origin = new URL(request.url).origin;
-  const categories = withNomineePhotos(catalog.categories, photoRows.results || []);
+  const categories = withNomineePhotos(catalog.categories, photoRows.results || [], libraryRows.results || []);
   const aliasesMap = new Map();
   for (const category of categories) for (const nominee of category.nominees) {
     const key = participantAlias(nominee.name);
@@ -292,19 +305,21 @@ async function adminState(db, env, input, request) {
     if (!original || migratedKeys.has(key)) continue;
     const id = 'original-' + nominee.id;
     migratedOriginals.push(db.prepare(
-      'INSERT OR IGNORE INTO photo_library (id, source_key, display_name, mime_type, data_base64, assigned_alias, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)'
-    ).bind(id, 'existing-' + nominee.id, 'Photo originale ' + nominee.name, original.mime_type, original.data_base64, nominee.name, original.updated_at));
+      'INSERT OR IGNORE INTO photo_library (id, source_key, display_name, mime_type, data_base64, assigned_alias, created_at) SELECT ?, ?, ?, mime_type, data_base64, ?, updated_at FROM nominee_photos WHERE nominee_id = ?'
+    ).bind(id, 'existing-' + nominee.id, 'Photo originale ' + nominee.name, nominee.name, nominee.id));
     migratedKeys.add(key);
   }
   if (migratedOriginals.length) await db.batch(migratedOriginals);
   const refreshedLibrary = migratedOriginals.length
-    ? await db.prepare('SELECT id, source_key, display_name, mime_type, data_base64, original_mime_type, original_data_base64, assigned_alias, created_at FROM photo_library ORDER BY created_at DESC').all()
+    ? await galleryQuery.all()
     : { results: libraryRows.results || [] };
   const photoLibrary = (refreshedLibrary.results || []).map((row) => ({
     id: row.id, sourceKey: row.source_key, name: row.display_name, assignedAlias: row.assigned_alias,
-    createdAt: row.created_at, photoData: 'data:' + row.mime_type + ';base64,' + row.data_base64,
-    originalData: 'data:' + (row.original_mime_type || row.mime_type) + ';base64,' + (row.original_data_base64 || row.data_base64),
-    needsPixelation: !row.original_data_base64,
+    createdAt: row.created_at, needsPixelation: false,
+    ...(input.photoMetadataOnly ? {} : {
+      photoData: 'data:' + row.mime_type + ';base64,' + row.data_base64,
+      originalData: 'data:' + (row.original_mime_type || row.mime_type) + ';base64,' + (row.original_data_base64 || row.data_base64),
+    }),
   }));
   const assignedParticipants = participants.filter((person) => person.photoUrl).length;
   const officialLinkItems = await Promise.all((linkRows.results || []).map(async (row) => {
@@ -454,48 +469,27 @@ async function adminAddPhoto(db, env, input, request) {
   if (auth.error) return auth.error;
   const dataUrl = String(input.photoData || '');
   const match = dataUrl.match(/^data:(image\/(?:webp|jpeg|png));base64,([A-Za-z0-9+/]+={0,2})$/);
-  const originalUrl = String(input.originalData || dataUrl);
-  const originalMatch = originalUrl.match(/^data:(image\/(?:webp|jpeg|png));base64,([A-Za-z0-9+/]+={0,2})$/);
-  if (!match || !originalMatch || match[2].length > 900000 || originalMatch[2].length > 900000) return fail(400, 'Image invalide ou trop volumineuse.');
+  if (input.originalData && input.originalData !== dataUrl) {
+    return fail(409, 'Actualise la page admin pour importer le portrait en haute définition.');
+  }
+  if (!match || match[2].length > 900000) return fail(400, 'Image invalide ou trop volumineuse.');
   const id = String(input.photoId || crypto.randomUUID()).slice(0, 80);
   const sourceKey = input.sourceKey ? String(input.sourceKey).slice(0, 120) : null;
   const displayName = String(input.name || 'Portrait ajouté').slice(0, 120);
   const createdAt = new Date().toISOString();
   await db.prepare('INSERT OR IGNORE INTO photo_library (id, source_key, display_name, mime_type, data_base64, original_mime_type, original_data_base64, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
-    .bind(id, sourceKey, displayName, match[1], match[2], originalMatch[1], originalMatch[2], createdAt).run();
+    .bind(id, sourceKey, displayName, match[1], match[2], null, null, createdAt).run();
   return reply({ ok: true, id, sourceKey });
 }
 
 
-async function adminPixelateLibraryPhoto(db, env, input, request) {
+async function adminGetLibraryPhoto(db, env, input, request) {
   const auth = await requireAdmin(request, env, input);
   if (auth.error) return auth.error;
-  const photoId = String(input.photoId || '');
-  const dataUrl = String(input.photoData || '');
-  const match = dataUrl.match(/^data:(image\/(?:webp|jpeg|png));base64,([A-Za-z0-9+/]+={0,2})$/);
-  if (!photoId || !match || match[2].length > 900000) return fail(400, 'Version pixel art invalide ou trop volumineuse.');
-  const photo = await db.prepare('SELECT id, mime_type, data_base64, assigned_alias FROM photo_library WHERE id = ?').bind(photoId).first();
-  if (!photo) return fail(404, 'Cette photo n’est plus dans la galerie.');
-  const updatedAt = new Date().toISOString();
-  const writes = [
-    db.prepare('UPDATE photo_library SET original_mime_type = COALESCE(original_mime_type, mime_type), original_data_base64 = COALESCE(original_data_base64, data_base64), mime_type = ?, data_base64 = ? WHERE id = ?')
-      .bind(match[1], match[2], photoId),
-  ];
-  if (photo.assigned_alias) {
-    const settings = await getSettings(db);
-    const catalog = catalogFromSettings(settings);
-    const normalize = (value) => String(value || '').trim().normalize('NFC').toLocaleLowerCase('fr');
-    for (const category of catalog.categories) for (const nominee of category.nominees) {
-      if (normalize(nominee.name) === normalize(photo.assigned_alias)) {
-        writes.push(db.prepare('UPDATE nominee_photos SET mime_type = ?, data_base64 = ?, updated_at = ? WHERE nominee_id = ?')
-          .bind(match[1], match[2], updatedAt, nominee.id));
-      }
-    }
-  }
-  writes.push(db.prepare("INSERT INTO audit (event_id, created_at, action, details_json) VALUES (?, ?, 'pixelateLibraryPhoto', ?)")
-    .bind(crypto.randomUUID(), updatedAt, JSON.stringify({ photoId, assignedAlias: photo.assigned_alias || null })));
-  await db.batch(writes);
-  return reply({ ok: true, photoId });
+  const photo = await db.prepare("SELECT mime_type, data_base64 FROM photo_library WHERE id = ?")
+    .bind(String(input.photoId || "")).first();
+  if (!photo) return fail(404, "Cette photo n’est plus dans la galerie.");
+  return reply({ ok: true, photoData: "data:" + photo.mime_type + ";base64," + photo.data_base64 });
 }
 
 async function adminDeletePhoto(db, env, input, request) {
@@ -587,7 +581,10 @@ async function adminRenameAlias(db, env, input, request) {
   if (!changed) return fail(404, 'Cet alias n’existe plus dans le catalogue.');
   const catalogJson = JSON.stringify(catalog);
   const catalogHash = await digest(catalogJson);
+  const assigned = await db.prepare('SELECT id, assigned_alias FROM photo_library WHERE assigned_alias IS NOT NULL').all();
+  const renamedPhotos = (assigned.results || []).filter(photo => normalize(photo.assigned_alias) === normalize(oldAlias));
   await db.batch([
+    ...renamedPhotos.map(photo => db.prepare('UPDATE photo_library SET assigned_alias = ? WHERE id = ?').bind(name, photo.id)),
     db.prepare("UPDATE settings SET value = ? WHERE key = 'catalog_json'").bind(catalogJson),
     db.prepare("UPDATE settings SET value = ? WHERE key = 'catalog_hash'").bind(catalogHash),
     db.prepare("INSERT INTO audit (event_id, created_at, action, details_json) VALUES (?, ?, 'renameAlias', ?)").bind(crypto.randomUUID(), new Date().toISOString(), JSON.stringify({ oldAlias, name, changed })),
@@ -600,7 +597,7 @@ async function adminAssignPhotoToAlias(db, env, input, request) {
   if (auth.error) return auth.error;
   const photoId = String(input.photoId || '');
   const aliasName = String(input.aliasName || '').trim();
-  const photo = await db.prepare('SELECT id, mime_type, data_base64, assigned_alias FROM photo_library WHERE id = ?').bind(photoId).first();
+  const photo = await db.prepare('SELECT id, assigned_alias FROM photo_library WHERE id = ?').bind(photoId).first();
   if (!photo) return fail(404, 'La photo sélectionnée n’est plus disponible.');
   const settings = await getSettings(db);
   const catalog = catalogFromSettings(settings);
@@ -619,12 +616,14 @@ async function adminAssignPhotoToAlias(db, env, input, request) {
       }
     }
   }
-  writes.push(db.prepare('UPDATE photo_library SET assigned_alias = NULL WHERE assigned_alias = ?').bind(nominees[0].name));
-  if (photo.assigned_alias && normalize(photo.assigned_alias) !== normalize(nominees[0].name)) {
-    writes.push(db.prepare('UPDATE photo_library SET assigned_alias = NULL WHERE assigned_alias = ?').bind(photo.assigned_alias));
+  const assigned = await db.prepare('SELECT id, assigned_alias FROM photo_library WHERE assigned_alias IS NOT NULL').all();
+  for (const existing of assigned.results || []) {
+    if (existing.id !== photoId && normalize(existing.assigned_alias) === normalize(aliasName)) {
+      writes.push(db.prepare('UPDATE photo_library SET assigned_alias = NULL WHERE id = ?').bind(existing.id));
+    }
   }
-  const upsertSql = 'INSERT INTO nominee_photos (nominee_id, category_id, mime_type, data_base64, updated_at, library_photo_id) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(nominee_id) DO UPDATE SET category_id = excluded.category_id, mime_type = excluded.mime_type, data_base64 = excluded.data_base64, updated_at = excluded.updated_at, library_photo_id = excluded.library_photo_id';
-  writes.push(...nominees.map((nominee) => db.prepare(upsertSql).bind(nominee.id, nominee.categoryId, photo.mime_type, photo.data_base64, updatedAt, photoId)));
+  const upsertSql = 'INSERT INTO nominee_photos (nominee_id, category_id, mime_type, data_base64, updated_at, library_photo_id) SELECT ?, ?, mime_type, data_base64, ?, id FROM photo_library WHERE id = ? ON CONFLICT(nominee_id) DO UPDATE SET category_id = excluded.category_id, mime_type = excluded.mime_type, data_base64 = excluded.data_base64, updated_at = excluded.updated_at, library_photo_id = excluded.library_photo_id';
+  writes.push(...nominees.map((nominee) => db.prepare(upsertSql).bind(nominee.id, nominee.categoryId, updatedAt, photoId)));
   writes.push(db.prepare('UPDATE photo_library SET assigned_alias = ? WHERE id = ?').bind(nominees[0].name, photoId));
   writes.push(db.prepare("INSERT INTO audit (event_id, created_at, action, details_json) VALUES (?, ?, 'assignPhotoToAlias', ?)").bind(crypto.randomUUID(), updatedAt, JSON.stringify({ photoId, aliasName: nominees[0].name, nominations: nominees.length })));
   await db.batch(writes);
@@ -745,8 +744,11 @@ async function getBallot(db, input) {
     return fail(410, 'La période du scrutin est terminée.');
   }
   const catalog = catalogFromSettings(settings);
-  const photoRows = await db.prepare('SELECT nominee_id, updated_at FROM nominee_photos').all();
-  const categories = withNomineePhotos(catalog.categories, photoRows.results || []);
+  const [photoRows, libraryRows] = await Promise.all([
+    db.prepare('SELECT nominee_id, updated_at FROM nominee_photos').all(),
+    db.prepare('SELECT id, assigned_alias FROM photo_library WHERE assigned_alias IS NOT NULL ORDER BY created_at DESC, id').all(),
+  ]);
+  const categories = withNomineePhotos(catalog.categories, photoRows.results || [], libraryRows.results || []);
   return reply({ ok: true, title: settings.title || catalog.title || ballot.title, closesAt: settings.closes_at, categories });
 }
 async function submitBallot(db, input) {
@@ -810,6 +812,7 @@ export async function onRequestPost({ request, env }) {
   if (!input || typeof input !== "object" || Array.isArray(input)) return fail(400, "Requête invalide.");
 
   try {
+    if (input.action === "adminGetLibraryPhoto") return await adminGetLibraryPhoto(env.DB, env, input, request);
     await ensureSchema(env.DB);
     switch (String(input.action || "")) {
       case "claimInvite": return await claimInvite(env.DB, input);
@@ -822,7 +825,7 @@ export async function onRequestPost({ request, env }) {
       case "adminUpdateNomineeName": return await adminUpdateNomineeName(env.DB, env, input, request);
       case "adminSetNomineePhoto": return await adminSetNomineePhoto(env.DB, env, input, request);
       case "adminAddPhoto": return await adminAddPhoto(env.DB, env, input, request);
-      case "adminPixelateLibraryPhoto": return await adminPixelateLibraryPhoto(env.DB, env, input, request);
+      case "adminPixelateLibraryPhoto": return fail(409, "Actualise la page admin pour importer les portraits en haute définition.");
       case "adminDeletePhoto": return await adminDeletePhoto(env.DB, env, input, request);
       case "adminDeleteAllPhotos": return await adminDeleteAllPhotos(env.DB, env, input, request);
       case "adminRenameAlias": return await adminRenameAlias(env.DB, env, input, request);

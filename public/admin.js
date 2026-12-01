@@ -3,7 +3,8 @@ const root = document.querySelector("#admin-root");
 let adminSecret = "";
 let state = null;
 let resultData = null;
-let legacyPhotosProcessing = false;
+const galleryPreviews = new Map();
+let galleryObserver;
 
 const escapeHtml = (value) => String(value).replace(/[&<>"']/g, (char) => ({
   "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;",
@@ -14,7 +15,7 @@ async function api(action, payload = {}) {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     cache: "no-store",
-    body: JSON.stringify({ action, adminSecret, ...payload }),
+    body: JSON.stringify({ action, adminSecret, ...(action === "adminState" ? { photoMetadataOnly: true } : {}), ...payload }),
   });
   const result = await response.json().catch(() => ({}));
   if (!response.ok || result.ok === false) throw new Error(result.message || "La requête n’a pas abouti.");
@@ -186,20 +187,21 @@ function renderNomineeManager(participants, photoLibrary, dashboardState) {
       <section class="alias-board"><header><h3>Participants et alias</h3><p>Chaque carte accepte une photo par glisser-déposer.</p></header>
         <div class="alias-board-list">${participants.map((person) => `
           <article class="alias-card" data-alias="${escapeHtml(person.name)}">
-            <div class="alias-card-photo-wrap"><div class="alias-card-photo">${person.photoUrl ? `<img src="${escapeHtml(person.photoUrl)}" alt="Portrait pixel art de ${escapeHtml(person.name)}">` : `<span>${escapeHtml(person.name.trim().slice(0,1).toUpperCase() || "?")}</span>`}</div>${person.photoUrl ? `<small class="pixel-art-label">Pixel art</small>` : ""}</div>
+            <div class="alias-card-photo-wrap"><div class="alias-card-photo">${person.photoUrl ? `<img src="${escapeHtml(person.photoUrl)}" alt="Portrait de ${escapeHtml(person.name)}">` : `<span>${escapeHtml(person.name.trim().slice(0,1).toUpperCase() || "?")}</span>`}</div></div>
             <div class="alias-card-info"><label>Alias<input class="alias-name-input" maxlength="80" value="${escapeHtml(person.name)}"></label></div>
             <div class="alias-card-actions"><button class="admin-button secondary save-alias" type="button">Corriger l’alias</button><button class="admin-button assign-selected-photo" type="button" ${selectedPhoto ? "" : "disabled"}>Associer la photo choisie</button><button class="admin-button secondary unassign-photo" data-photo-id="${escapeHtml(photoLibrary.find((photo) => String(photo.assignedAlias || '').trim().normalize('NFC').toLocaleLowerCase('fr') === String(person.name || '').trim().normalize('NFC').toLocaleLowerCase('fr'))?.id || '')}" type="button" ${person.photoUrl ? "" : "hidden"}>Dissocier la photo</button></div>
             <div class="alias-drop-target" tabindex="0" role="button">Déposer la photo ici</div>
           </article>`).join("") || `<p class="field-note">Aucun participant dans le catalogue.</p>`}</div>
       </section>
-      <section class="photo-library-board"><header><div><h3>Galerie des photos reçues</h3><p>${photoLibrary.length} photo(s) dans la galerie. La galerie affiche les portraits pixel art prêts à associer.</p></div><div class="photo-library-actions"><button class="admin-button danger delete-all-photos" type="button" ${photoLibrary.length ? "" : "disabled"}>Tout supprimer</button><label class="admin-button secondary add-photo-button">Ajouter des photos<input id="add-participant-photos" type="file" accept="image/*" multiple></label></div></header>
+      <section class="photo-library-board"><header><div><h3>Galerie des photos reçues</h3><p>${photoLibrary.length} photo(s) dans la galerie. Sélectionne un portrait puis associe-le à son alias.</p></div><div class="photo-library-actions"><button class="admin-button danger delete-all-photos" type="button" ${photoLibrary.length ? "" : "disabled"}>Tout supprimer</button><label class="admin-button secondary add-photo-button">Ajouter des photos<input id="add-participant-photos" type="file" accept="image/*" multiple></label></div></header>
         <div class="photo-library-grid">${photoLibrary.map((photo) => `
           <article class="library-photo-card ${photo.id === selectedPhoto ? "is-selected" : ""}" draggable="true" data-photo-id="${escapeHtml(photo.id)}" tabindex="0" role="button" aria-label="Photo ${escapeHtml(photo.name)}${photo.assignedAlias ? ", associée à " + escapeHtml(photo.assignedAlias) : ", non attribuée"}">
             <button class="library-photo-delete" type="button" aria-label="Supprimer ${escapeHtml(photo.name)}" title="Supprimer cette photo">×</button>
-            <button class="library-photo-art" type="button" data-preview="pixel" aria-label="Voir le pixel art en grand">
-              <img src="${photo.photoData}" alt="" loading="lazy" draggable="false">
-              <small>Pixel art</small>
+            <button class="library-photo-art" type="button" aria-label="Choisir le portrait de ${escapeHtml(photo.name)}">
+              <img data-library-id="${escapeHtml(photo.id)}" alt="" draggable="false">
+
             </button>
+            <button type="button" class="admin-button secondary photo-gallery-thumb">Agrandir</button>
             <strong>${escapeHtml(photo.name)}</strong>
             <small>${photo.assignedAlias ? "Associée · " + escapeHtml(photo.assignedAlias) : "À attribuer"}</small>
           </article>`).join("") || `<div class="photo-library-empty"><strong>Aucune photo dans la galerie</strong><span>Ajoute les portraits reçus avec le bouton ci-dessus.</span></div>`}</div>
@@ -207,8 +209,7 @@ function renderNomineeManager(participants, photoLibrary, dashboardState) {
     </div>
     <dialog class="photo-preview-dialog" id="photo-preview-dialog" aria-label="Aperçu du portrait">
       <form method="dialog"><button class="photo-preview-close" aria-label="Fermer">×</button></form>
-      <h3 class="photo-preview-title"></h3>
-      <div class="photo-preview-pair"></div>
+      <h3></h3><div class="photo-preview-pair"><figure class="is-focused"><img alt=""></figure></div>
     </dialog>`;
 
   target.querySelectorAll(".library-photo-card").forEach((card) => {
@@ -221,11 +222,20 @@ function renderNomineeManager(participants, photoLibrary, dashboardState) {
       window.selectedLibraryPhotoId = card.dataset.photoId;
       renderNomineeManager(participants, photoLibrary, dashboardState);
     });
-    card.querySelectorAll(".photo-gallery-thumb").forEach((button) => button.addEventListener("click", (event) => {
+    card.querySelector(".photo-gallery-thumb").addEventListener("click", async event => {
       event.stopPropagation();
-      const photo = photoLibrary.find((item) => item.id === card.dataset.photoId);
-      if (photo) openPhotoPreview(photo, button.dataset.preview);
-    }));
+      try {
+        const id = card.dataset.photoId;
+        const src = await (galleryPreviews.get(id) || api("adminGetLibraryPhoto", { photoId: id }).then(result => result.photoData));
+        const dialog = target.querySelector("#photo-preview-dialog");
+        const photo = photoLibrary.find(item => item.id === id);
+        dialog.querySelector("h3").textContent = photo.name;
+        const img = dialog.querySelector("img");
+        img.src = src;
+        img.alt = photo.name;
+        dialog.showModal();
+      } catch (error) { managerMessage(error.message, true); }
+    });
     card.querySelector(".library-photo-delete")?.addEventListener("click", async (event) => {
       event.stopPropagation();
       const button = event.currentTarget;
@@ -238,7 +248,7 @@ function renderNomineeManager(participants, photoLibrary, dashboardState) {
         managerMessage("Photo supprimée de la galerie.");
       } catch (error) { managerMessage(error.message, true); button.disabled = false; }
     });
-    card.addEventListener("keydown", (event) => { if (event.key === "Enter" || event.key === " ") { event.preventDefault(); card.click(); } });
+    card.addEventListener("keydown", (event) => { if (event.target === card && (event.key === "Enter" || event.key === " ")) { event.preventDefault(); card.click(); } });
   });
   target.querySelectorAll(".alias-card").forEach((card) => {
     const drop = card.querySelector(".alias-drop-target");
@@ -256,53 +266,28 @@ function renderNomineeManager(participants, photoLibrary, dashboardState) {
   });
   target.querySelector("#add-participant-photos").addEventListener("change", (event) => addPhotoFiles([...event.target.files]));
   target.querySelector(".delete-all-photos")?.addEventListener("click", deleteAllPhotos);
-  if (!legacyPhotosProcessing && photoLibrary.some((photo) => photo.needsPixelation)) {
-    void processLegacyPhotos(photoLibrary.filter((photo) => photo.needsPixelation));
+  for (const id of galleryPreviews.keys()) {
+    if (!photoLibrary.some(photo => photo.id === id)) galleryPreviews.delete(id);
   }
-}
-
-
-async function pixelArtFromDataUrl(dataUrl) {
-  const response = await fetch(dataUrl);
-  const source = await createImageBitmap(await response.blob());
-  const size = 384;
-  const canvas = document.createElement("canvas");
-  canvas.width = size; canvas.height = size;
-  const context = canvas.getContext("2d");
-  const scale = Math.max(size / source.width, size / source.height);
-  const width = source.width * scale, height = source.height * scale;
-  context.drawImage(source, (size - width) / 2, (size - height) / 2, width, height);
-  source.close?.();
-  const tiny = document.createElement("canvas");
-  tiny.width = 48; tiny.height = 48;
-  const tinyContext = tiny.getContext("2d");
-  tinyContext.imageSmoothingEnabled = false;
-  tinyContext.drawImage(canvas, 0, 0, 48, 48);
-  const art = document.createElement("canvas");
-  art.width = size; art.height = size;
-  const artContext = art.getContext("2d");
-  artContext.imageSmoothingEnabled = false;
-  artContext.drawImage(tiny, 0, 0, size, size);
-  return art.toDataURL("image/webp", .9);
-}
-
-async function processLegacyPhotos(photos) {
-  legacyPhotosProcessing = true;
-  managerMessage(`Mise en pixel art de ${photos.length} photo(s) existante(s)…`);
-  try {
-    for (const photo of photos) {
-      const photoData = await pixelArtFromDataUrl(photo.photoData);
-      await api("adminPixelateLibraryPhoto", { photoId: photo.id, photoData });
+  galleryObserver?.disconnect();
+  galleryObserver = new IntersectionObserver(entries => {
+    for (const entry of entries) {
+      if (!entry.isIntersecting) continue;
+      const img = entry.target;
+      galleryObserver.unobserve(img);
+      const id = img.dataset.libraryId;
+      if (!galleryPreviews.has(id)) {
+        galleryPreviews.set(id, api("adminGetLibraryPhoto", { photoId: id }).then(result => result.photoData));
+      }
+      galleryPreviews.get(id).then(src => { img.src = src; }).catch(error => {
+        galleryPreviews.delete(id);
+        if (img.isConnected) managerMessage(error.message, true);
+      });
     }
-    resultData = null;
-    renderDashboard(await api("adminState"));
-    managerMessage(`${photos.length} photo(s) convertie(s) en pixel art. Les originaux restent conservés dans le stockage privé.`);
-  } catch (error) {
-    managerMessage(`Certaines photos n’ont pas pu être retraitées : ${error.message}`, true);
-  } finally {
-    legacyPhotosProcessing = false;
-  }
+  }, { rootMargin: "250px" });
+  target.querySelectorAll("img[data-library-id]").forEach(img => galleryObserver.observe(img));
 }
+
 
 function managerMessage(message, error = false) {
   showMessage("admin-message", message, error);
@@ -378,8 +363,8 @@ async function addPhotoFiles(files) {
   let uploaded = 0;
   try {
     for (const file of files) {
-      const { originalData, photoData } = await imageDataUrl(file);
-      await api("adminAddPhoto", { photoId: crypto.randomUUID(), name: file.name.split(".").slice(0, -1).join(".") || file.name, photoData, originalData });
+      const photoData = await imageDataUrl(file);
+      await api("adminAddPhoto", { photoId: crypto.randomUUID(), name: file.name.split(".").slice(0, -1).join(".") || file.name, photoData });
       uploaded++;
     }
     renderDashboard(await api("adminState"));
@@ -405,28 +390,25 @@ async function saveNomineeName(row) {
 async function imageDataUrl(file) {
   if (!file.type.startsWith("image/")) throw new Error("Choisis un fichier image.");
   const source = await createImageBitmap(file);
-  const size = 384;
-  const originalCanvas = document.createElement("canvas");
-  originalCanvas.width = size; originalCanvas.height = size;
-  const originalContext = originalCanvas.getContext("2d");
-  const scale = Math.max(size / source.width, size / source.height);
-  const width = source.width * scale, height = source.height * scale;
-  originalContext.drawImage(source, (size - width) / 2, (size - height) / 2, width, height);
-  source.close?.();
-  const pixelCanvas = document.createElement("canvas");
-  pixelCanvas.width = 48; pixelCanvas.height = 48;
-  const pixelContext = pixelCanvas.getContext("2d");
-  pixelContext.imageSmoothingEnabled = false;
-  pixelContext.drawImage(originalCanvas, 0, 0, 48, 48);
-  const artCanvas = document.createElement("canvas");
-  artCanvas.width = size; artCanvas.height = size;
-  const artContext = artCanvas.getContext("2d");
-  artContext.imageSmoothingEnabled = false;
-  artContext.drawImage(pixelCanvas, 0, 0, size, size);
-  return {
-    originalData: originalCanvas.toDataURL("image/webp", 0.84),
-    photoData: artCanvas.toDataURL("image/webp", 0.9),
-  };
+  const canvas = document.createElement("canvas");
+  const longest = Math.max(source.width, source.height);
+  try {
+    for (let edge = Math.min(2048, longest); ; edge = Math.max(1, Math.floor(edge * 0.8))) {
+      canvas.width = Math.max(1, Math.round(source.width * edge / longest));
+      canvas.height = Math.max(1, Math.round(source.height * edge / longest));
+      const context = canvas.getContext("2d");
+      context.imageSmoothingEnabled = true;
+      context.imageSmoothingQuality = "high";
+      context.drawImage(source, 0, 0, canvas.width, canvas.height);
+      for (const quality of [0.95, 0.89, 0.83]) {
+        const data = canvas.toDataURL("image/webp", quality);
+        if (data.startsWith("data:image/") && data.length <= 900000) return data;
+      }
+      if (edge === 1) throw new Error("Impossible de préparer cette image.");
+    }
+  } finally {
+    source.close();
+  }
 }
 
 async function uploadNomineePhoto(row, file) {
@@ -434,22 +416,10 @@ async function uploadNomineePhoto(row, file) {
   drop.classList.add("is-uploading");
   nomineeMessage(row, "Préparation et envoi de la photo…");
   try {
-    const { photoData } = await imageDataUrl(file);
+    const photoData = await imageDataUrl(file);
     await api("adminSetNomineePhoto", { categoryId: row.dataset.categoryId, nomineeId: row.dataset.nomineeId, photoData });
     resultData = null;
     renderDashboard(await api("adminState"));
     showMessage("login-message", "Photo attribuée au nominé.");
   } catch (error) { nomineeMessage(row, error.message, true); drop.classList.remove("is-uploading"); }
-}
-
-function openPhotoPreview(photo, initialView = "pixel") {
-  const dialog = document.querySelector("#photo-preview-dialog");
-  if (!dialog) return;
-  dialog.querySelector(".photo-preview-title").textContent = photo.name;
-  const pair = dialog.querySelector(".photo-preview-pair");
-  pair.innerHTML = `<figure class="is-focused">
-    <img src="${photo.photoData}" alt="Pixel art — ${escapeHtml(photo.name)}">
-    <figcaption>Pixel art</figcaption>
-  </figure>`;
-  if (!dialog.open) dialog.showModal();
 }
