@@ -232,6 +232,14 @@ function catalogFromSettings(settings) {
   } catch {}
   return ballot;
 }
+// Keep withdrawn nominations available for historical tallies and the team roster.
+function currentNominations(categories) {
+  return categories.map(category => category.id === BALLON_DOR ? {
+    ...category,
+    nominees: category.nominees.filter(nominee => participantAlias(nominee.name) !== 'jojo'),
+  } : category);
+}
+
 function validateSelections(selections, categories) {
   if (!selections || typeof selections !== "object" || Array.isArray(selections)) return "Le bulletin est incomplet.";
   if (Object.keys(selections).length !== categories.length) return "Choisis un nominé dans chaque catégorie.";
@@ -784,7 +792,7 @@ async function getBallot(db, input) {
     db.prepare('SELECT id, assigned_alias FROM photo_library WHERE assigned_alias IS NOT NULL ORDER BY created_at DESC, id').all(),
   ]);
   const categories = withNomineePhotos(catalog.categories, photoRows.results || [], libraryRows.results || []);
-  return reply({ ok: true, title: settings.title || catalog.title || ballot.title, closesAt: settings.closes_at, categories });
+  return reply({ ok: true, title: settings.title || catalog.title || ballot.title, closesAt: settings.closes_at, categories: currentNominations(categories), players: roster(categories) });
 }
 async function submitBallot(db, input) {
   const sessionToken = String(input.session || "");
@@ -803,7 +811,7 @@ async function submitBallot(db, input) {
     return fail(410, "La période du scrutin est terminée.");
   }
   const catalog = catalogFromSettings(settings);
-  const selectionError = validateSelections(input.selections, catalog.categories);
+  const selectionError = validateSelections(input.selections, currentNominations(catalog.categories));
   if (selectionError) return fail(400, selectionError);
   const team = input.lineup;
   if (team != null && !validLineup(team, roster(catalog.categories))) return fail(400, "Choisis onze joueurs différents pour ton équipe type.");
