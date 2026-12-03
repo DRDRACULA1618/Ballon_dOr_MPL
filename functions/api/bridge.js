@@ -1,3 +1,4 @@
+import { formations, roster, validLineup, collective } from "../../public/lineups.js";
 import { ballot } from "../../public/data.js";
 
 import { BALLON_DOR, POINTS, validTrio } from "../../public/ballon-dor.js";
@@ -109,6 +110,7 @@ async function ensureSchema(db) {
       answers_json TEXT NOT NULL,
       is_test INTEGER NOT NULL DEFAULT 0
     )`,
+    `CREATE TABLE IF NOT EXISTS lineup_votes (ballot_id TEXT PRIMARY KEY REFERENCES ballots(ballot_id) ON DELETE CASCADE, formation TEXT NOT NULL, ids TEXT NOT NULL)`,
     `CREATE TABLE IF NOT EXISTS nominee_photos (
       nominee_id TEXT PRIMARY KEY,
       category_id TEXT NOT NULL,
@@ -803,6 +805,8 @@ async function submitBallot(db, input) {
   const catalog = catalogFromSettings(settings);
   const selectionError = validateSelections(input.selections, catalog.categories);
   if (selectionError) return fail(400, selectionError);
+  const team = input.lineup;
+  if (team != null && !validLineup(team, roster(catalog.categories))) return fail(400, "Choisis onze joueurs différents pour ton équipe type.");
   const ballotId = crypto.randomUUID();
   const createdAt = new Date().toISOString();
   const catalogHash = await digest(JSON.stringify(catalog));
@@ -819,6 +823,7 @@ async function submitBallot(db, input) {
         AND (SELECT value FROM settings WHERE key = 'is_open') = '1'
         AND (SELECT value FROM settings WHERE key = 'closes_at') > ?
     `).bind(ballotId, createdAt, catalogHash, JSON.stringify(input.selections), sessionHash, createdAt, createdAt, isTest, String(isTest), createdAt),
+    ...(team ? [db.prepare("INSERT INTO lineup_votes (ballot_id, formation, ids) SELECT ballot_id, ?, ? FROM ballots WHERE ballot_id = ?").bind(team.formation, JSON.stringify(team.ids), ballotId)] : []),
     db.prepare("UPDATE voters SET voted = 1 WHERE id = (SELECT voter_id FROM ballots WHERE ballot_id = ?) AND voted = 0").bind(ballotId),
     db.prepare("UPDATE invite_links SET used = 1 WHERE token_hash = (SELECT link_hash FROM sessions WHERE session_hash = ?) AND EXISTS (SELECT 1 FROM ballots WHERE ballot_id = ?)").bind(sessionHash, ballotId),
     db.prepare("UPDATE sessions SET used = 1 WHERE session_hash = ? AND EXISTS (SELECT 1 FROM ballots WHERE ballot_id = ?)").bind(sessionHash, ballotId),
@@ -827,6 +832,36 @@ async function submitBallot(db, input) {
   ]);
   if (!result[0]?.meta?.changes) return fail(409, "Ce lien a déjà servi à voter ou le scrutin est fermé.");
   return reply({ ok: true, receipt: ballotId });
+}
+
+async function publicLineup(db) {
+  const settings = await getSettings(db);
+  const catalog = catalogFromSettings(settings);
+  const [photos, gallery, totals] = await Promise.all([
+    db.prepare('SELECT nominee_id, updated_at FROM nominee_photos').all(),
+    db.prepare('SELECT id, assigned_alias FROM photo_library WHERE assigned_alias IS NOT NULL ORDER BY created_at DESC, id').all(),
+    db.prepare(`SELECT t.formation, j.key AS slot, j.value AS player, COUNT(*) AS votes
+      FROM lineup_votes t JOIN ballots b ON b.ballot_id=t.ballot_id, json_each(t.ids) j
+      WHERE b.is_test=0 GROUP BY t.formation, j.key, j.value`).all()
+  ]);
+  const players = roster(withNomineePhotos(catalog.categories, photos.results, gallery.results));
+  const votesByFormation = Object.fromEntries(Object.keys(formations).map(shape => [shape,0]));
+  const counts = new Map();
+  for (const {formation, slot, player, votes} of totals.results) {
+    if (slot === 0) votesByFormation[formation] += votes;
+    const lines = formations[formation];
+    let index = slot;
+    const role = lines.findIndex(line => {
+      if (index < line.length) return true;
+      index -= line.length;
+      return false;
+    });
+    if (!counts.has(player)) counts.set(player, [0,0,0,0]);
+    counts.get(player)[role] += votes;
+  }
+  const formation = Object.keys(formations).sort((a,b)=>votesByFormation[b]-votesByFormation[a])[0];
+  return reply({ok:true,formation,lines:collective(counts,players,formation),total:Object.values(votesByFormation).reduce((a,b)=>a+b,0),
+    closed:settings.is_open !== '1' || Date.parse(settings.closes_at) <= Date.now(), closesAt:settings.closes_at});
 }
 
 export async function onRequestPost({ request, env }) {
@@ -846,6 +881,15 @@ export async function onRequestPost({ request, env }) {
 
   try {
     if (input.action === "adminGetLibraryPhoto") return await adminGetLibraryPhoto(env.DB, env, input, request);
+    if (input.action === "publicLineup") {
+      try {
+        return await publicLineup(env.DB);
+      } catch (error) {
+        if (!/no such table/i.test(error.message || "")) throw error;
+        await ensureSchema(env.DB);
+        return await publicLineup(env.DB);
+      }
+    }
     await ensureSchema(env.DB);
     switch (String(input.action || "")) {
       case "claimInvite": return await claimInvite(env.DB, input);
