@@ -195,7 +195,7 @@ a { color: inherit; }
   *, *::before, *::after { scroll-behavior: auto !important; transition-duration: .01ms !important; }
 }
 
-/* Ballin' d'Or visual identity: a midnight gala with warm metallic accents. */
+/* Ballon d'Or visual identity: a midnight gala with warm metallic accents. */
 body.ballot-page {
   color-scheme: dark;
   --ink: #f4efe5;

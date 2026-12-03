@@ -9,7 +9,7 @@ const SHEET_HEADERS = {
 };
 
 const DEFAULT_SETTINGS = {
-  title: "MPL Ballin’ d’Or 2026",
+  title: "MPL Ballon d’Or 2026",
   closing_date: "2026-12-01",
   closes_at: "2026-12-01T23:59:59.000Z",
   is_open: "0",
@@ -140,9 +140,9 @@ function requestOtp_(input) {
     try {
       MailApp.sendEmail({
         to: voter.row[2],
-        subject: "Code de vérification — MPL Ballin’ d’Or 2026",
+        subject: "Code de vérification — MPL Ballon d’Or 2026",
         body: "Ton code de vérification est : " + code + "\n\nIl expire dans 10 minutes. Si tu n’as pas demandé ce code, ignore ce message.",
-        name: "MPL Ballin’ d’Or 2026",
+        name: "MPL Ballon d’Or 2026",
       });
     } catch (_error) {
       return generic;
@@ -405,9 +405,9 @@ function adminSendInvitations_(input) {
       try {
         MailApp.sendEmail({
           to: voter[2],
-          subject: "Ton invitation — MPL Ballin’ d’Or 2026",
-          body: "Bonjour " + voter[1] + ",\n\nLe vote MPL Ballin’ d’Or 2026 est ouvert. Utilise ce lien personnel pour voter :\n" + url + "\n\nUn code de vérification sera envoyé à cette adresse. Le lien ne peut servir qu’à un seul bulletin et expire à la clôture du vote.\n\nMerci !",
-          name: "MPL Ballin’ d’Or 2026",
+          subject: "Ton invitation — MPL Ballon d’Or 2026",
+          body: "Bonjour " + voter[1] + ",\n\nLe vote MPL Ballon d’Or 2026 est ouvert. Utilise ce lien personnel pour voter :\n" + url + "\n\nUn code de vérification sera envoyé à cette adresse. Le lien ne peut servir qu’à un seul bulletin et expire à la clôture du vote.\n\nMerci !",
+          name: "MPL Ballon d’Or 2026",
         });
         writeCell_("Links", linkRow, 6, new Date().toISOString());
         sent += 1;
@@ -464,7 +464,7 @@ function adminSyncResults_(input) {
     var reportId = setting_("results_spreadsheet_id");
     var report;
     if (reportId) report = SpreadsheetApp.openById(reportId);
-    else report = SpreadsheetApp.create("MPL Ballin’ d’Or 2026 — Résultats agrégés");
+    else report = SpreadsheetApp.create("MPL Ballon d’Or 2026 — Résultats agrégés");
     var file = DriveApp.getFileById(report.getId());
     file.setSharing(DriveApp.Access.PRIVATE, DriveApp.Permission.VIEW);
     var owner = file.getOwner();
