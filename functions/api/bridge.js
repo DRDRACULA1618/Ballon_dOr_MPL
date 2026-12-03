@@ -193,7 +193,16 @@ async function getSettings(db) {
 function catalogFromSettings(settings) {
   try {
     const catalog = JSON.parse(settings.catalog_json || '');
-    if (catalog && Array.isArray(catalog.categories) && catalog.catalogVersion === ballot.catalogVersion) return catalog;
+    if (catalog && Array.isArray(catalog.categories) && catalog.catalogVersion === ballot.catalogVersion) {
+      if (!catalog.captainGuillaumeAdded) {
+        const captains = catalog.categories.find(category => category.id === "C07");
+        if (captains && !captains.nominees.some(nominee => nominee.name.trim().toLowerCase() === "guillaume")) {
+          captains.nominees.push({ id: "C07-GUILLAUME", name: "Guillaume" });
+        }
+        catalog.captainGuillaumeAdded = true;
+      }
+      return catalog;
+    }
   } catch {}
   return ballot;
 }

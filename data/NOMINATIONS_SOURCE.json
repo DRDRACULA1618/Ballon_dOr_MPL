@@ -2,7 +2,7 @@
   "evenement": "MPL Awards 2026",
   "statut": "Catalogue communiqué par le gérant de la cérémonie",
   "nombre_categories": 11,
-  "nombre_nominations": 76,
+  "nombre_nominations": 77,
   "categories": [
     {
       "id": "C01",
@@ -91,7 +91,8 @@
         "Tehui",
         "Abraham",
         "Gaoussou",
-        "Jean Marie"
+        "Jean Marie",
+        "Guillaume"
       ]
     },
     {
