@@ -202,6 +202,16 @@ async function ensureSchema(db) {
       db.prepare("INSERT OR IGNORE INTO settings (key, value) VALUES (?, '1')").bind(migration),
     ]);
   }
+  const noonMigration = "official_deadline_20261211_noon";
+  if (!await db.prepare("SELECT 1 FROM settings WHERE key = ?").bind(noonMigration).first()) {
+    await db.batch([
+      db.prepare(`UPDATE invite_links SET expires_at = ? WHERE used = 0
+        AND voter_id IN (SELECT id FROM voters WHERE active = 1 AND voted = 0 AND is_test = 0)`).bind(ballot.closesAt),
+      db.prepare("UPDATE settings SET value = ? WHERE key = 'closes_at' AND (SELECT value FROM settings WHERE key = 'test_mode') = '0'").bind(ballot.closesAt),
+      db.prepare("UPDATE settings SET value = ? WHERE key = 'closing_date'").bind(ballot.closingDate),
+      db.prepare("INSERT OR IGNORE INTO settings (key, value) VALUES (?, '1')").bind(noonMigration),
+    ]);
+  }
 }
 
 async function getSettings(db) {
@@ -430,7 +440,7 @@ async function createOfficialLinks(db, env, input, request) {
     return fail(400, 'Choisis entre 1 et 1 000 liens par création. Tu peux en ajouter autant de fois que nécessaire.');
   }
   const settings = await getSettings(db);
-  const closesAtMs = Date.parse(settings.closes_at || ballot.closesAt || '');
+  const closesAtMs = Date.parse(settings.test_mode === '1' ? ballot.closesAt : settings.closes_at || ballot.closesAt);
   if (!Number.isFinite(closesAtMs) || closesAtMs <= Date.now()) return fail(409, 'La date de clôture du bulletin est passée ou invalide.');
   const totalExisting = await db.prepare('SELECT COUNT(*) AS total FROM invite_links l JOIN voters v ON v.id = l.voter_id WHERE v.is_test = 0').first();
   const existingCount = Number(totalExisting?.total || 0);
@@ -792,7 +802,7 @@ async function getBallot(db, input) {
     db.prepare('SELECT id, assigned_alias FROM photo_library WHERE assigned_alias IS NOT NULL ORDER BY created_at DESC, id').all(),
   ]);
   const categories = withNomineePhotos(catalog.categories, photoRows.results || [], libraryRows.results || []);
-  return reply({ ok: true, title: settings.title || catalog.title || ballot.title, closesAt: settings.closes_at, categories: currentNominations(categories), players: roster(categories) });
+  return reply({ ok: true, title: settings.title || catalog.title || ballot.title, closesAt: settings.closes_at, categories: currentNominations(categories), players: roster(categories), serverTime: Date.now() });
 }
 async function submitBallot(db, input) {
   const sessionToken = String(input.session || "");
@@ -814,7 +824,7 @@ async function submitBallot(db, input) {
   const selectionError = validateSelections(input.selections, currentNominations(catalog.categories));
   if (selectionError) return fail(400, selectionError);
   const team = input.lineup;
-  if (team != null && !validLineup(team, roster(catalog.categories))) return fail(400, "Choisis onze joueurs différents pour ton équipe type.");
+  if (team != null && !validLineup(team, roster(catalog.categories))) return fail(400, "Choisis dix joueurs de champ différents. Le gardien est facultatif.");
   const ballotId = crypto.randomUUID();
   const createdAt = new Date().toISOString();
   const catalogHash = await digest(JSON.stringify(catalog));
@@ -857,6 +867,7 @@ async function publicLineup(db) {
   const counts = new Map();
   for (const {formation, slot, player, votes} of totals.results) {
     if (slot === 0) votesByFormation[formation] += votes;
+    if (!player) continue; // A vacant keeper counts for the formation only.
     const lines = formations[formation];
     let index = slot;
     const role = lines.findIndex(line => {

@@ -45,7 +45,7 @@ def main() -> None:
         "eyebrow": "Le vote des supporters",
         "catalogVersion": VERSION,
         "closingDate": "2026-12-11",
-        "closesAt": "2026-12-11T23:59:59.000Z",
+        "closesAt": "2026-12-11T12:00:00.000Z",
         "categories": categories,
         "pending": review["pending"],
     }

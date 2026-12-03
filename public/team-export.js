@@ -21,15 +21,15 @@ async function poster(team) {
   ctx.beginPath();ctx.moveTo(32,750);ctx.lineTo(1048,750);ctx.stroke();
   ctx.beginPath();ctx.arc(540,750,95,0,Math.PI*2);ctx.stroke();
   ctx.strokeRect(350,190,380,80);ctx.strokeRect(350,1230,380,80);
-  const photos=await Promise.all(team.players.map(p=>portrait(p.photoUrl)));
+  const photos=await Promise.all(team.players.map(p=>portrait(p?.photoUrl)));
   let index=0;ctx.textAlign='center';
   formations[team.formation].forEach((line,row)=>line.forEach((position,col)=>{
     const x=32+1016*(col+.5)/line.length,y=1145-row*276,p=team.players[index],img=photos[index++];
     ctx.fillStyle='#132e32';ctx.fillRect(x-115,y-78,230,190);
     ctx.save();ctx.beginPath();ctx.arc(x,y-10,57,0,Math.PI*2);ctx.clip();ctx.fillStyle='#4e7269';ctx.fillRect(x-57,y-67,114,114);
     if(img){const size=Math.min(img.width,img.height);ctx.drawImage(img,(img.width-size)/2,(img.height-size)/2,size,size,x-57,y-67,114,114);}
-    else {ctx.fillStyle='white';ctx.font='bold 48px system-ui';ctx.fillText(p.name.charAt(0),x,y+6);}
-    ctx.restore();ctx.fillStyle='white';ctx.font='bold 26px system-ui';ctx.fillText(p.name,x,y+80,218);
+    else {ctx.fillStyle='white';ctx.font='bold 48px system-ui';ctx.fillText(p?.name.charAt(0) || '—',x,y+6);}
+    ctx.restore();ctx.fillStyle='white';ctx.font='bold 26px system-ui';ctx.fillText(p?.name || 'Non choisi',x,y+80,218);
     ctx.fillStyle='#ffe19e';ctx.font='bold 20px system-ui';ctx.fillText(position,x,y+105);
   }));
   return canvas;
@@ -53,7 +53,7 @@ export function exportButtons(container,getTeam){
   for(const format of ['PNG','PDF']){
     const btn=document.createElement('button');btn.type='button';btn.textContent='Télécharger le '+format;
     btn.onclick=async()=>{
-      const team=getTeam();if(!team){status.textContent='Complète les onze postes pour télécharger ton équipe.';return;}
+      const team=getTeam();if(!team){status.textContent='Choisis les dix joueurs de champ pour télécharger ton équipe. Le gardien est facultatif.';return;}
       btn.disabled=true;status.textContent='Préparation du '+format+'…';
       try{
         const canvas=await poster(team);

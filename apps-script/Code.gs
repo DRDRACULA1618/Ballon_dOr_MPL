@@ -10,8 +10,8 @@ const SHEET_HEADERS = {
 
 const DEFAULT_SETTINGS = {
   title: "MPL Ballon d’Or 2026",
-  closing_date: "2026-12-01",
-  closes_at: "2026-12-01T23:59:59.000Z",
+  closing_date: "2026-12-11",
+  closes_at: "2026-12-11T12:00:00.000Z",
   is_open: "0",
   has_opened: "0",
   catalog_hash: "",

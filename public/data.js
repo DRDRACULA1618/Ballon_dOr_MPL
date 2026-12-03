@@ -6,7 +6,7 @@ export const ballot = {
   "belierYouyouAdded": true,
   "catalogVersion": "mpl-awards-2026-official-2",
   "closingDate": "2026-12-11",
-  "closesAt": "2026-12-11T23:59:59.000Z",
+  "closesAt": "2026-12-11T12:00:00.000Z",
   "categories": [
     {
       "id": "C01",

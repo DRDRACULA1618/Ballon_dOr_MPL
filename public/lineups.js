@@ -15,8 +15,10 @@ export function roster(categories) {
   return [...byName.values()].sort((a,b)=>a.name.localeCompare(b.name,'fr') || a.id.localeCompare(b.id));
 }
 export function validLineup(team, players) {
-  return team && Object.hasOwn(formations,team.formation) && Array.isArray(team.ids) &&
-    team.ids.length === 11 && new Set(team.ids).size === 11 && team.ids.every(id=>players.some(p=>p.id===id));
+  if (!team || !Object.hasOwn(formations, team.formation) || !Array.isArray(team.ids) || team.ids.length !== 11) return false;
+  const [keeper, ...outfield] = team.ids;
+  const chosen = keeper === '' || keeper === null ? outfield : team.ids;
+  return new Set(chosen).size === chosen.length && chosen.every(id => players.some(player => player.id === id));
 }
 // Dynamic programming assigns each player once while respecting all four line capacities.
 export function collective(counts, players, shape) {
