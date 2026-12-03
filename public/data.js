@@ -291,7 +291,7 @@ export const ballot = {
         },
         {
           "id": "C09-N07",
-          "name": "Zaha Zokou"
+          "name": "Zaha"
         },
         {
           "id": "C09-N08",

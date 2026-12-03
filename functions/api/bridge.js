@@ -167,6 +167,23 @@ async function ensureSchema(db) {
     "INSERT OR IGNORE INTO settings (key, value) VALUES (?, ?)",
   ).bind(key, value)));
 
+  const renameKey = 'renamed_zaha_zokou';
+  if (!await db.prepare("SELECT 1 FROM settings WHERE key = ?").bind(renameKey).first()) {
+    const { value: previous } = await db.prepare("SELECT value FROM settings WHERE key = 'catalog_json'").first();
+    const catalog = JSON.parse(previous);
+    for (const category of catalog.categories) for (const nominee of category.nominees) {
+      if (participantAlias(nominee.name) === 'zaha zokou') nominee.name = 'Zaha';
+    }
+    const updated = JSON.stringify(catalog);
+    const current = "EXISTS (SELECT 1 FROM settings WHERE key = 'catalog_json' AND value = ?)";
+    await db.batch([
+      db.prepare(`UPDATE photo_library SET assigned_alias = 'Zaha' WHERE lower(trim(assigned_alias)) = 'zaha zokou' AND ${current}`).bind(previous),
+      db.prepare(`UPDATE settings SET value = ? WHERE key = 'catalog_hash' AND ${current}`).bind(await digest(updated), previous),
+      db.prepare(`INSERT OR IGNORE INTO settings (key, value) SELECT ?, '1' WHERE ${current}`).bind(renameKey, previous),
+      db.prepare("UPDATE settings SET value = ? WHERE key = 'catalog_json' AND value = ?").bind(updated, previous),
+    ]);
+  }
+
   // Existing invitations store a copy of the closing date.
   const previousDeadline = "2026-12-01T23:59:59.000Z";
   const migration = "extended_deadline_20261211";
