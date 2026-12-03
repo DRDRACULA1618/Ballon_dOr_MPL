@@ -105,6 +105,10 @@ const CATALOG = {
         {
           "id": "C03-N09",
           "name": "Hugo"
+        },
+        {
+          "id": "C03-YOUYOU",
+          "name": "Youyou"
         }
       ]
     },

@@ -2,7 +2,7 @@
   "evenement": "MPL Awards 2026",
   "statut": "Catalogue communiqué par le gérant de la cérémonie",
   "nombre_categories": 11,
-  "nombre_nominations": 77,
+  "nombre_nominations": 78,
   "categories": [
     {
       "id": "C01",
@@ -41,7 +41,8 @@
         "Youcef",
         "Pelo",
         "Amadou",
-        "Cyrille"
+        "Cyrille",
+        "Youyou"
       ]
     },
     {

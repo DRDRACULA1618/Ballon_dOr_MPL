@@ -201,6 +201,13 @@ function catalogFromSettings(settings) {
         }
         catalog.captainGuillaumeAdded = true;
       }
+      if (!catalog.belierYouyouAdded) {
+        const midfielders = catalog.categories.find(category => category.id === "C03");
+        if (midfielders && !midfielders.nominees.some(nominee => nominee.name.trim().toLowerCase() === "youyou")) {
+          midfielders.nominees.push({ id: "C03-YOUYOU", name: "Youyou" });
+        }
+        catalog.belierYouyouAdded = true;
+      }
       return catalog;
     }
   } catch {}

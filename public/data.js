@@ -3,6 +3,7 @@ export const ballot = {
   "title": "MPL Awards 2026",
   "eyebrow": "La liste des nommés",
   "captainGuillaumeAdded": true,
+  "belierYouyouAdded": true,
   "catalogVersion": "mpl-awards-2026-official-2",
   "closingDate": "2026-12-11",
   "closesAt": "2026-12-11T23:59:59.000Z",
@@ -101,6 +102,10 @@ export const ballot = {
         {
           "id": "C03-N06",
           "name": "Cyrille"
+        },
+        {
+          "id": "C03-YOUYOU",
+          "name": "Youyou"
         }
       ]
     },
