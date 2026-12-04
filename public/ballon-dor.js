@@ -6,3 +6,11 @@ export function validTrio(choices, nominees) {
     && new Set(choices).size === POINTS.length
     && choices.every(id => nominees.some(nominee => nominee.id === id));
 }
+
+// Keep withdrawn nominations available for historical tallies and the team roster.
+export function currentNominations(categories) {
+  return categories.map(category => category.id === BALLON_DOR ? {
+    ...category,
+    nominees: category.nominees.filter(nominee => nominee.name.trim().normalize('NFC').toLocaleLowerCase('fr') !== 'jojo'),
+  } : category);
+}

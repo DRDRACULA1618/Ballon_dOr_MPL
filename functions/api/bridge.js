@@ -1,7 +1,7 @@
 import { formations, roster, validLineup, collective } from "../../public/lineups.js";
 import { ballot } from "../../public/data.js";
 
-import { BALLON_DOR, POINTS, validTrio } from "../../public/ballon-dor.js";
+import { BALLON_DOR, POINTS, validTrio, currentNominations } from "../../public/ballon-dor.js";
 
 const SESSION_LIFETIME_MS = 20 * 60 * 1000;
 const TEST_LINK_LIFETIME_MS = 60 * 60 * 1000;
@@ -242,14 +242,6 @@ function catalogFromSettings(settings) {
   } catch {}
   return ballot;
 }
-// Keep withdrawn nominations available for historical tallies and the team roster.
-function currentNominations(categories) {
-  return categories.map(category => category.id === BALLON_DOR ? {
-    ...category,
-    nominees: category.nominees.filter(nominee => participantAlias(nominee.name) !== 'jojo'),
-  } : category);
-}
-
 function validateSelections(selections, categories) {
   if (!selections || typeof selections !== "object" || Array.isArray(selections)) return "Le bulletin est incomplet.";
   if (Object.keys(selections).length !== categories.length) return "Choisis un nominé dans chaque catégorie.";

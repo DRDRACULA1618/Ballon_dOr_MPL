@@ -1,3 +1,4 @@
+import { announcementCards, categoryFile } from "./nomination-cards.js";
 import { BALLON_DOR } from "./ballon-dor.js";
 const root = document.querySelector("#admin-root");
 let adminSecret = "";
@@ -80,6 +81,7 @@ function renderResults(data) {
 
 function renderDashboard(nextState, links = null) {
   state = nextState;
+  const cards = announcementCards(state.categories, state.photoLibrary);
   const warning = state.pending?.length
     ? `<aside class="notice"><span class="notice-icon">!</span><div><strong>Le catalogue comporte des éléments à vérifier.</strong><ul>${state.pending.map((item) => `<li>${escapeHtml(item)}</li>`).join("")}</ul><p>Confirme les catégories et les noms avant de partager les liens du scrutin.</p></div></aside>`
     : `<p class="status-good">Catalogue chargé · ${state.categoryCount} catégories · ${state.nominationCount} nominés.</p>`;
@@ -88,6 +90,7 @@ function renderDashboard(nextState, links = null) {
     <div class="demo-ribbon">MODE RÉEL — les votes officiels sont enregistrés dans Cloudflare D1 et comptés séparément des anciens bulletins de test.</div>
     ${warning}
     <section class="admin-panel"><h2>État du scrutin</h2><div class="live-stats"><p><strong>${state.officialBallots}</strong><span>votes officiels</span></p><p><strong>${state.officialLinks}</strong><span>liens non utilisés</span></p><p><strong>${state.testBallots}</strong><span>anciens tests isolés</span></p></div><p class="field-note">Clôture configurée : ${escapeHtml(closeDate)} · fuseau Abidjan.</p><button class="admin-button secondary" id="refresh-state" type="button">Actualiser l’état</button></section>
+    <section class="admin-panel"><h2>Cartes des nominés</h2><div class="admin-row"><label class="field">Catégorie<select id="poster-category">${cards.map((card,i)=>`<option value="${i}">${escapeHtml(card.title)}</option>`).join("")}</select></label><button class="admin-button" id="poster-pdf" type="button">Télécharger le PDF</button><button class="admin-button secondary" id="poster-png" type="button">Télécharger l’image PNG</button></div><p id="poster-status" role="status"></p></section>
     <details class="admin-panel admin-collapsible photo-manager-panel" id="photo-manager-panel" open><summary><span><strong>Gérer les joueurs, alias et photos</strong><small>Répartis les portraits et corrige les alias</small></span><span class="photo-summary-count">${state.remainingPhotoCount ?? state.participantCount ?? 0} photos restantes / ${state.participantCount ?? 0} participants</span></summary><div class="photo-manager-content"><p>Glisse une photo de la galerie sur un participant. Un alias partagé entre plusieurs catégories reçoit la même photo partout. Les ajouts et corrections sont publiés pour les bulletins ouverts.</p><div id="nominee-manager" class="nominee-manager"></div></div></details>
     <section class="admin-panel"><h2>Liens personnels de vote</h2><p>Les liens générés restent disponibles dans cet espace après reconnexion. Tu peux désactiver chaque lien séparément ou en ajouter de nouveaux sans invalider les liens existants. Choisis entre 1 et 1 000 liens par création ; le nombre total n’est pas plafonné.</p><div class="admin-row link-create-row"><label class="field quantity-field" for="link-count">Nombre de liens à ajouter<input id="link-count" type="number" min="1" max="1000" step="1" value="7" /></label><button class="admin-button" id="create-official-links" type="button">Créer les liens</button><span class="admin-message" id="links-message" role="status"></span></div><div id="generated-links" class="generated-links" hidden></div></section>
     <section class="admin-panel"><h2>Résultats officiels</h2><p>Les résultats sont agrégés par catégorie. Les choix individuels ne sont pas dévoilés.</p><div class="admin-row"><button class="admin-button secondary" id="load-results" type="button">Charger les résultats</button><button class="admin-button secondary" id="export-results" type="button" hidden>Exporter en CSV</button></div><div id="results-content" class="admin-results"></div></section>
@@ -95,6 +98,25 @@ function renderDashboard(nextState, links = null) {
     <p><a href="./">← Retour à la page publique</a></p>`;
   renderLinks(state.links || [], state.closesAt);
   renderNomineeManager(state.participants || [], state.photoLibrary || [], state);
+  for (const format of ["pdf","png"]) {
+    const button = document.querySelector("#poster-"+format);
+    button.addEventListener("click", async () => {
+      const card = cards[Number(document.querySelector("#poster-category").value)];
+      const status = document.querySelector("#poster-status");
+      button.disabled = true;
+      status.textContent = "Préparation de la carte…";
+      try {
+        const file = await categoryFile(card, format);
+        const link = document.createElement("a");
+        link.href = URL.createObjectURL(file);
+        link.download = card.title.replace(/[^\p{L}\p{N}]+/gu,"-") + "." + format;
+        link.textContent = "Télécharger « " + card.title + " » (" + format.toUpperCase() + ")";
+        status.replaceChildren(link); link.click();
+        setTimeout(()=>{URL.revokeObjectURL(link.href); if(link.isConnected)link.remove();},300000);
+      } catch {status.textContent = "Le téléchargement a échoué. Réessaie.";}
+      finally {button.disabled = false;}
+    });
+  }
   if (resultData) renderResults(resultData);
   document.querySelector("#refresh-state").addEventListener("click", refreshState);
   document.querySelector("#create-official-links").addEventListener("click", createOfficialLinks);
