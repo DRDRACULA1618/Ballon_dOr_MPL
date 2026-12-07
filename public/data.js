@@ -396,6 +396,41 @@ export const ballot = {
           "name": "Jojo"
         }
       ]
+    },
+    {
+      "id": "C12",
+      "title": "Fair Play",
+      "description": "Le joueur qui incarne le mieux le respect et l’esprit sportif.",
+      "nominees": [
+        {
+          "id": "C12-N01",
+          "name": "Adams"
+        },
+        {
+          "id": "C12-N02",
+          "name": "Louis Roland"
+        },
+        {
+          "id": "C12-N03",
+          "name": "Kader"
+        },
+        {
+          "id": "C12-N04",
+          "name": "Bley Alexandre"
+        },
+        {
+          "id": "C12-N05",
+          "name": "Ange, le Corps du Désir"
+        },
+        {
+          "id": "C12-N06",
+          "name": "Junior Rasta"
+        },
+        {
+          "id": "C12-N07",
+          "name": "Junior Sallh"
+        }
+      ]
     }
   ]
 };

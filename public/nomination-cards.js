@@ -1,7 +1,6 @@
 import { currentNominations } from './ballon-dor.js';
 import { pdfFromJpeg } from './team-export.js';
 
-const fairPlay = ['Adams','Louis Roland','Kader','Bley Alexandre','Ange le Corps du Désir','Junior Rasta','Junior Sallh'];
 const aliasKey = value => value.normalize('NFD').replace(/\p{M}/gu,'').toLocaleLowerCase('fr').replace(/[^\p{L}\p{N}]+/gu,' ').trim();
 
 export function announcementCards(categories, gallery = []) {
@@ -12,10 +11,12 @@ export function announcementCards(categories, gallery = []) {
   for (const category of categories) for (const nominee of category.nominees) {
     if (nominee.photoUrl) photos.set(aliasKey(nominee.name), nominee.photoUrl);
   }
-  return [...currentNominations(categories), {
-    id:'fair-play', title:'Fair Play',
-    nominees:fairPlay.map(name => ({name, photoUrl:photos.get(aliasKey(name)) || null}))
-  }];
+  return currentNominations(categories).map(category => ({
+    ...category,
+    nominees: category.nominees.map(nominee => ({
+      ...nominee, photoUrl: nominee.photoUrl || photos.get(aliasKey(nominee.name)) || null
+    }))
+  }));
 }
 
 function imageFrom(url) {

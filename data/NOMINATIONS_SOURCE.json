@@ -1,8 +1,8 @@
 {
   "evenement": "MPL Awards 2026",
   "statut": "Catalogue communiqué par le gérant de la cérémonie",
-  "nombre_categories": 11,
-  "nombre_nominations": 78,
+  "nombre_categories": 12,
+  "nombre_nominations": 85,
   "categories": [
     {
       "id": "C01",
@@ -157,6 +157,20 @@
         "Isco",
         "Franck Gogo",
         "Jojo"
+      ]
+    },
+    {
+      "id": "C12",
+      "titre": "Fair Play",
+      "description": "Le joueur qui incarne le mieux le respect et l’esprit sportif.",
+      "nomines": [
+        "Adams",
+        "Louis Roland",
+        "Kader",
+        "Bley Alexandre",
+        "Ange, le Corps du Désir",
+        "Junior Rasta",
+        "Junior Sallh"
       ]
     }
   ],

@@ -237,6 +237,9 @@ function catalogFromSettings(settings) {
         }
         catalog.belierYouyouAdded = true;
       }
+      if (!catalog.categories.some(category => category.id === 'C12')) {
+        catalog.categories.push(structuredClone(ballot.categories.find(category => category.id === 'C12')));
+      }
       return catalog;
     }
   } catch {}
@@ -244,6 +247,9 @@ function catalogFromSettings(settings) {
 }
 function validateSelections(selections, categories) {
   if (!selections || typeof selections !== "object" || Array.isArray(selections)) return "Le bulletin est incomplet.";
+  if (!Object.hasOwn(selections, 'C12') && categories.some(category => category.id === 'C12')) {
+    return "Le bulletin comprend maintenant le Fair Play. Actualise la page et choisis un nominé dans cette catégorie.";
+  }
   if (Object.keys(selections).length !== categories.length) return "Choisis un nominé dans chaque catégorie.";
   for (const category of categories) {
     if (category.id === BALLON_DOR) {
