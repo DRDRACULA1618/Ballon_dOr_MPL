@@ -2,6 +2,7 @@ import { formations, roster, validLineup, collective } from "../../public/lineup
 import { ballot } from "../../public/data.js";
 
 import { BALLON_DOR, POINTS, validTrio, currentNominations } from "../../public/ballon-dor.js";
+import { normalizePersonName } from "../../public/identity.js";
 
 const SESSION_LIFETIME_MS = 20 * 60 * 1000;
 const TEST_LINK_LIFETIME_MS = 60 * 60 * 1000;
@@ -235,14 +236,14 @@ function catalogFromSettings(settings) {
     if (catalog && Array.isArray(catalog.categories) && catalog.catalogVersion === ballot.catalogVersion) {
       if (!catalog.captainGuillaumeAdded) {
         const captains = catalog.categories.find(category => category.id === "C07");
-        if (captains && !captains.nominees.some(nominee => nominee.name.trim().toLowerCase() === "guillaume")) {
+        if (captains && !captains.nominees.some(nominee => participantAlias(nominee.name) === "guillaume")) {
           captains.nominees.push({ id: "C07-GUILLAUME", name: "Guillaume" });
         }
         catalog.captainGuillaumeAdded = true;
       }
       if (!catalog.belierYouyouAdded) {
         const midfielders = catalog.categories.find(category => category.id === "C03");
-        if (midfielders && !midfielders.nominees.some(nominee => nominee.name.trim().toLowerCase() === "youyou")) {
+        if (midfielders && !midfielders.nominees.some(nominee => participantAlias(nominee.name) === "youyou")) {
           midfielders.nominees.push({ id: "C03-YOUYOU", name: "Youyou" });
         }
         catalog.belierYouyouAdded = true;
@@ -283,11 +284,11 @@ async function requireAdmin(request, env, input) {
 }
 
 function participantAlias(name) {
-  return String(name || '').trim().normalize('NFC').toLocaleLowerCase('fr');
+  return normalizePersonName(name);
 }
 
 function voterIdentityAlias(name, categories) {
-  const key = participantAlias(String(name || '').replace(/\s+/g, ' ')).normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+  const key = participantAlias(name);
   const knownAliases = new Map([
     ['gaoussou diabagate', 'gaoussou'], ['gaoussou diabate', 'gaoussou'],
     ['blaise loboue', 'blaise'], ['blaise loboué', 'blaise'],
@@ -371,8 +372,7 @@ async function adminState(db, env, input, request) {
     const key = participantAlias(nominee.name);
     if (!aliasNames.has(key)) aliasNames.set(key, nominee.name);
   }
-  const libraryAliasKeys = new Set((libraryRows.results || []).map((row) =>
-    String(row.assigned_alias || '').trim().normalize('NFC').toLocaleLowerCase('fr')));
+  const libraryAliasKeys = new Set((libraryRows.results || []).map((row) => participantAlias(row.assigned_alias)));
   const migratedOriginals = [];
   const migratedKeys = new Set(libraryAliasKeys);
   for (const category of catalog.categories) for (const nominee of category.nominees) {
@@ -619,7 +619,7 @@ async function adminDeletePhoto(db, env, input, request) {
   if (photo.assigned_alias) {
     const settings = await getSettings(db);
     const catalog = catalogFromSettings(settings);
-    const normalize = (value) => String(value || '').trim().normalize('NFC').toLocaleLowerCase('fr');
+    const normalize = participantAlias;
     for (const category of catalog.categories) for (const nominee of category.nominees) {
       if (normalize(nominee.name) === normalize(photo.assigned_alias)) {
         writes.push(db.prepare('DELETE FROM nominee_photos WHERE nominee_id = ?').bind(nominee.id));
@@ -641,7 +641,7 @@ async function adminDeleteAllPhotos(db, env, input, request) {
   const photos = photoRows.results || [];
   const settings = await getSettings(db);
   const catalog = catalogFromSettings(settings);
-  const normalize = (value) => String(value || '').trim().normalize('NFC').toLocaleLowerCase('fr');
+  const normalize = participantAlias;
   const aliases = new Set(photos.map((photo) => normalize(photo.assigned_alias)).filter(Boolean));
   const nomineeIds = new Set();
   for (const category of catalog.categories) for (const nominee of category.nominees) {
@@ -668,7 +668,7 @@ async function adminUnassignPhotoFromAlias(db, env, input, request) {
   if (!photo.assigned_alias) return reply({ ok: true, photoId, unassigned: true });
   const settings = await getSettings(db);
   const catalog = catalogFromSettings(settings);
-  const normalize = (value) => String(value || '').trim().normalize('NFC').toLocaleLowerCase('fr');
+  const normalize = participantAlias;
   const writes = [db.prepare('DELETE FROM nominee_photos WHERE library_photo_id = ?').bind(photoId)];
   for (const category of catalog.categories) for (const nominee of category.nominees) {
     if (normalize(nominee.name) === normalize(photo.assigned_alias)) {
@@ -690,7 +690,7 @@ async function adminRenameAlias(db, env, input, request) {
   if (!oldAlias || !name || name.length > 80) return fail(400, 'Saisis un alias valide (1 à 80 caractères).');
   const settings = await getSettings(db);
   const catalog = catalogFromSettings(settings);
-  const normalize = (value) => String(value || '').trim().normalize('NFC').toLocaleLowerCase('fr');
+  const normalize = participantAlias;
   let changed = 0;
   for (const category of catalog.categories) for (const nominee of category.nominees) {
     if (normalize(nominee.name) === normalize(oldAlias)) { nominee.name = name; changed++; }
@@ -718,7 +718,7 @@ async function adminAssignPhotoToAlias(db, env, input, request) {
   if (!photo) return fail(404, 'La photo sélectionnée n’est plus disponible.');
   const settings = await getSettings(db);
   const catalog = catalogFromSettings(settings);
-  const normalize = (value) => String(value || '').trim().normalize('NFC').toLocaleLowerCase('fr');
+  const normalize = participantAlias;
   const nominees = catalog.categories.flatMap((category) => category.nominees
     .filter((nominee) => normalize(nominee.name) === normalize(aliasName))
     .map((nominee) => ({ ...nominee, categoryId: category.id })));
@@ -834,11 +834,27 @@ async function assignVoterIdentity(db, voterId, proposedName, categories) {
   }
   const identityKey = voterIdentityAlias(identityName, categories);
   if (existing.identity_key) {
-    if (existing.identity_key !== identityKey) return { error: fail(409, 'Ce lien est déjà associé à un autre nom.') };
-    return { identityName, identityKey };
+    if (existing.identity_key === identityKey) return { identityName, identityKey };
+    const storedIdentityKey = voterIdentityAlias(existing.identity_name || linkedName, categories);
+    if (storedIdentityKey !== identityKey) return { error: fail(409, 'Ce lien est déjà associé à un autre nom.') };
+    if (await hasDuplicateVoterIdentity(db, voterId, identityKey, categories, 0)) {
+      return { error: fail(409, 'Ce nom est déjà associé à un autre bulletin. Vérifie ton nom auprès de l’organisateur.') };
+    }
+    try {
+      const migrated = await db.prepare('UPDATE voters SET identity_key = ? WHERE id = ? AND identity_key = ?')
+        .bind(identityKey, voterId, existing.identity_key).run();
+      if (migrated.meta?.changes) return { identityName, identityKey };
+    } catch (error) {
+      if (/unique constraint/i.test(error?.message || '')) return { error: fail(409, 'Ce nom est déjà associé à un autre bulletin. Vérifie ton nom auprès de l’organisateur.') };
+      throw error;
+    }
+    const current = await db.prepare('SELECT identity_name, identity_key FROM voters WHERE id = ?').bind(voterId).first();
+    if (current?.identity_key === identityKey) return { identityName: current.identity_name, identityKey };
+    return { error: fail(409, 'Ce lien est déjà associé à un autre nom.') };
   }
-  const duplicate = await db.prepare('SELECT id FROM voters WHERE identity_key = ? AND id <> ? LIMIT 1').bind(identityKey, voterId).first();
-  if (duplicate) return { error: fail(409, 'Ce nom est déjà associé à un autre bulletin. Vérifie ton nom auprès de l’organisateur.') };
+  if (await hasDuplicateVoterIdentity(db, voterId, identityKey, categories, 0)) {
+    return { error: fail(409, 'Ce nom est déjà associé à un autre bulletin. Vérifie ton nom auprès de l’organisateur.') };
+  }
   try {
     const result = await db.prepare('UPDATE voters SET identity_name = ?, identity_key = ? WHERE id = ? AND identity_key IS NULL')
       .bind(identityName, identityKey, voterId).run();
@@ -850,6 +866,12 @@ async function assignVoterIdentity(db, voterId, proposedName, categories) {
   const current = await db.prepare('SELECT identity_name, identity_key FROM voters WHERE id = ?').bind(voterId).first();
   if (current?.identity_key === identityKey) return { identityName: current.identity_name, identityKey };
   return { error: fail(409, 'Ce lien est déjà associé à un autre nom.') };
+}
+
+async function hasDuplicateVoterIdentity(db, voterId, identityKey, categories, isTest) {
+  const rows = await db.prepare(`SELECT id, identity_name FROM voters
+    WHERE id <> ? AND is_test = ? AND active = 1 AND identity_name IS NOT NULL AND identity_name <> ''`).bind(voterId, Number(isTest)).all();
+  return (rows.results || []).some((row) => voterIdentityAlias(row.identity_name, categories) === identityKey);
 }
 
 async function voterChoices(db, input) {
@@ -879,7 +901,13 @@ async function voterChoices(db, input) {
     WHERE is_test = 0 AND active = 1 AND COALESCE(NULLIF(identity_name, ''), name) <> ''
       AND (identity_name IS NOT NULL OR name NOT GLOB 'Bulletin [0-9]*')
     ORDER BY name COLLATE NOCASE`).all();
-  const names = (nameRows.results || []).map((row) => row.name);
+  const namesByIdentity = new Map();
+  for (const row of nameRows.results || []) {
+    const name = String(row.name || '').trim().replace(/\s+/g, ' ');
+    const key = participantAlias(name);
+    if (key && !namesByIdentity.has(key)) namesByIdentity.set(key, name);
+  }
+  const names = [...namesByIdentity.values()];
   const current = await db.prepare('SELECT identity_name FROM voters WHERE id = ?').bind(voterId).first();
   return reply({ ok: true, names, identityName: current?.identity_name || '' });
 }
@@ -967,7 +995,7 @@ async function submitBallot(db, input) {
   if (!/^[a-f0-9]{64}$/i.test(sessionToken)) return fail(401, "La session de vote a expiré.");
   const sessionHash = await digest(sessionToken);
   const sessionInfo = await db.prepare(`
-    SELECT v.is_test, v.identity_name, v.identity_key FROM sessions s
+    SELECT v.id AS voter_id, v.is_test, v.identity_name, v.identity_key FROM sessions s
     JOIN invite_links l ON l.token_hash = s.link_hash
     JOIN voters v ON v.id = s.voter_id
     WHERE s.session_hash = ?
@@ -979,12 +1007,19 @@ async function submitBallot(db, input) {
     return fail(410, "La période du scrutin est terminée.");
   }
   const catalog = catalogFromSettings(settings);
-  if (!sessionInfo.identity_key) return fail(400, "Choisis ton nom avant de voter.");
   const votingCategories = currentNominations(catalog.categories);
+  const voterIdentityKey = voterIdentityAlias(sessionInfo.identity_name, votingCategories);
+  if (!sessionInfo.identity_key || !voterIdentityKey) return fail(400, "Choisis ton nom avant de voter.");
+  if (await hasDuplicateVoterIdentity(db, sessionInfo.voter_id, voterIdentityKey, votingCategories, isTest)) {
+    return fail(409, 'Ce nom est déjà associé à un autre bulletin. Vérifie ton nom auprès de l’organisateur.');
+  }
+  if (sessionInfo.identity_key !== voterIdentityKey) {
+    await db.prepare('UPDATE voters SET identity_key = ? WHERE id = ?').bind(voterIdentityKey, sessionInfo.voter_id).run();
+  }
   const selectionError = validateSelections(input.selections, votingCategories);
   if (selectionError) return fail(400, selectionError);
   for (const category of votingCategories) {
-    const self = category.nominees.find(nominee => voterIdentityAlias(nominee.name, votingCategories) === sessionInfo.identity_key);
+    const self = category.nominees.find(nominee => voterIdentityAlias(nominee.name, votingCategories) === voterIdentityKey);
     if (!self) continue;
     const choice = input.selections[category.id];
     if (category.id === BALLON_DOR ? choice.includes(self.id) : choice === self.id) {
@@ -992,7 +1027,7 @@ async function submitBallot(db, input) {
     }
   }
   const team = input.lineup;
-  if (team != null && !validLineup(team, roster(catalog.categories).filter(player => voterIdentityAlias(player.name, votingCategories) !== sessionInfo.identity_key))) return fail(400, "Choisis dix joueurs de champ différents. Le gardien est facultatif.");
+  if (team != null && !validLineup(team, roster(catalog.categories).filter(player => voterIdentityAlias(player.name, votingCategories) !== voterIdentityKey))) return fail(400, "Choisis dix joueurs de champ différents. Le gardien est facultatif.");
   const ballotId = crypto.randomUUID();
   const createdAt = new Date().toISOString();
   const catalogHash = await digest(JSON.stringify(catalog));

@@ -1,5 +1,6 @@
 import { announcementCards, categoryFile } from "./nomination-cards.js";
 import { BALLON_DOR } from "./ballon-dor.js";
+import { normalizePersonName } from "./identity.js";
 const root = document.querySelector("#admin-root");
 let adminSecret = "";
 let state = null;
@@ -164,7 +165,7 @@ function addVoterName() {
   const name = input.value.trim().replace(/\s+/g, " ");
   if (!name) return;
   const names = textarea.value.split(/\r?\n/).map((item) => item.trim()).filter(Boolean);
-  const key = (value) => value.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLocaleLowerCase("fr");
+  const key = normalizePersonName;
   if (names.some((item) => key(item) === key(name))) {
     showMessage("links-message", "Ce nom figure déjà dans la liste.", true);
     return;
@@ -277,7 +278,7 @@ function renderNomineeManager(participants, photoLibrary, dashboardState) {
           <article class="alias-card" data-alias="${escapeHtml(person.name)}">
             <div class="alias-card-photo-wrap"><div class="alias-card-photo">${person.photoUrl ? `<img src="${escapeHtml(person.photoUrl)}" alt="Portrait de ${escapeHtml(person.name)}">` : `<span>${escapeHtml(person.name.trim().slice(0,1).toUpperCase() || "?")}</span>`}</div></div>
             <div class="alias-card-info"><label>Alias<input class="alias-name-input" maxlength="80" value="${escapeHtml(person.name)}"></label></div>
-            <div class="alias-card-actions"><button class="admin-button secondary save-alias" type="button">Corriger l’alias</button><button class="admin-button assign-selected-photo" type="button" ${selectedPhoto ? "" : "disabled"}>Associer la photo choisie</button><button class="admin-button secondary unassign-photo" data-photo-id="${escapeHtml(photoLibrary.find((photo) => String(photo.assignedAlias || '').trim().normalize('NFC').toLocaleLowerCase('fr') === String(person.name || '').trim().normalize('NFC').toLocaleLowerCase('fr'))?.id || '')}" type="button" ${person.photoUrl ? "" : "hidden"}>Dissocier la photo</button></div>
+            <div class="alias-card-actions"><button class="admin-button secondary save-alias" type="button">Corriger l’alias</button><button class="admin-button assign-selected-photo" type="button" ${selectedPhoto ? "" : "disabled"}>Associer la photo choisie</button><button class="admin-button secondary unassign-photo" data-photo-id="${escapeHtml(photoLibrary.find((photo) => normalizePersonName(photo.assignedAlias) === normalizePersonName(person.name))?.id || '')}" type="button" ${person.photoUrl ? "" : "hidden"}>Dissocier la photo</button></div>
             <div class="alias-drop-target" tabindex="0" role="button">Déposer la photo ici</div>
           </article>`).join("") || `<p class="field-note">Aucun participant dans le catalogue.</p>`}</div>
       </section>
