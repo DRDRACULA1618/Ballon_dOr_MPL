@@ -1,6 +1,6 @@
 import { announcementCards, categoryFile } from "./nomination-cards.js";
 import { BALLON_DOR } from "./ballon-dor.js";
-import { normalizePersonName } from "./identity.js";
+import { isGenericBallotName, normalizePersonName, voterIdentityKey } from "./identity.js";
 const root = document.querySelector("#admin-root");
 let adminSecret = "";
 let state = null;
@@ -42,22 +42,23 @@ function showMessage(id, message, error = false) {
   node.classList.add("visible");
 }
 
+const linkStatuses = {
+  available: ['✓', 'Disponible', 'available'],
+  used: ['✕', 'Déjà utilisé', 'inactive'],
+  disabled: ['✕', 'Désactivé par l’organisateur', 'inactive'],
+  expired: ['✕', 'Expiré', 'inactive'],
+  closed: ['✕', 'Scrutin clôturé', 'inactive'],
+  unrecoverable: ['!', 'Ancien lien : URL non récupérable', 'unrecoverable'],
+};
+
 function renderLinks(links, expiresAt) {
   const section = document.querySelector('#generated-links');
   if (!section) return;
   section.hidden = false;
   const deadline = expiresAt ? new Date(expiresAt).toLocaleString('fr-FR', { timeZone: 'Africa/Abidjan' }) : 'date de clôture';
-  const statuses = {
-    available: ['✓', 'Disponible', 'available'],
-    used: ['✕', 'Déjà utilisé', 'inactive'],
-    disabled: ['✕', 'Désactivé par l’organisateur', 'inactive'],
-    expired: ['✕', 'Expiré', 'inactive'],
-    closed: ['✕', 'Scrutin clôturé', 'inactive'],
-    unrecoverable: ['!', 'Ancien lien : URL non récupérable', 'unrecoverable'],
-  };
   section.innerHTML = '<h3>Historique des liens personnels</h3><p class="field-note">Les liens sont conservés ici et restent consultables après reconnexion. Chaque lien ne permet qu’un seul vote et expire après utilisation ou à la clôture du scrutin (' + escapeHtml(deadline) + ', heure d’Abidjan). Les liens ne sont pas envoyés par e-mail. Une croix rouge indique un lien inutilisable.</p>' +
     (links.length ? '<div class="generated-links-grid">' + links.map((item) => {
-      const status = statuses[item.status] || statuses.unrecoverable;
+      const status = linkStatuses[item.status] || linkStatuses.unrecoverable;
       const url = item.url ? '<input readonly aria-label="Lien de ' + escapeHtml(item.name) + '" value="' + escapeHtml(item.url) + '">' : '<p class="link-unavailable">' + (item.status === 'unrecoverable' ? 'Ce lien a été créé avant la sauvegarde sécurisée des clés. Son adresse ne peut pas être restaurée.' : 'Aucun lien actif à partager.') + '</p>';
       const copy = item.url ? '<button class="admin-button secondary copy-link" type="button">Copier</button>' : '';
       const disable = ['available', 'unrecoverable'].includes(item.status) ? '<button class="admin-button danger disable-link" data-link-id="' + escapeHtml(item.id) + '" type="button">Désactiver</button>' : '';
@@ -107,10 +108,12 @@ function renderResults(data) {
 
 function renderDashboard(nextState, links = null) {
   state = nextState;
-  const rosterNames = [...new Set([
-    ...initialVoterRoster,
-    ...(state.links || []).map((link) => link.name).filter((name) => name && !/^Bulletin \d+$/i.test(name)),
-  ])];
+  const roster = new Map();
+  for (const name of [...initialVoterRoster, ...(state.links || []).map((link) => link.name)]) {
+    const key = voterIdentityKey(name);
+    if (key && !isGenericBallotName(name)) roster.set(key, name);
+  }
+  const rosterNames = [...roster.values()];
   const cards = announcementCards(state.categories, state.photoLibrary);
   const warning = state.pending?.length
     ? `<aside class="notice"><span class="notice-icon">!</span><div><strong>Le catalogue comporte des éléments à vérifier.</strong><ul>${state.pending.map((item) => `<li>${escapeHtml(item)}</li>`).join("")}</ul><p>Confirme les catégories et les noms avant de partager les liens du scrutin.</p></div></aside>`
@@ -122,7 +125,7 @@ function renderDashboard(nextState, links = null) {
     <section class="admin-panel"><h2>État du scrutin</h2><div class="live-stats"><p><strong>${state.officialBallots}</strong><span>votes officiels</span></p><p><strong>${state.officialLinks}</strong><span>liens non utilisés</span></p><p><strong>${state.testBallots}</strong><span>anciens tests isolés</span></p></div><p class="field-note">Clôture configurée : ${escapeHtml(closeDate)} · fuseau Abidjan.</p><button class="admin-button secondary" id="refresh-state" type="button">Actualiser l’état</button></section>
     <section class="admin-panel"><h2>Cartes des nominés</h2><div class="admin-row"><label class="field">Catégorie<select id="poster-category">${cards.map((card,i)=>`<option value="${i}">${escapeHtml(card.title)}</option>`).join("")}</select></label><button class="admin-button" id="poster-pdf" type="button">Télécharger le PDF</button><button class="admin-button secondary" id="poster-png" type="button">Télécharger l’image PNG</button></div><p id="poster-status" role="status"></p></section>
     <details class="admin-panel admin-collapsible photo-manager-panel" id="photo-manager-panel" open><summary><span><strong>Gérer les joueurs, alias et photos</strong><small>Répartis les portraits et corrige les alias</small></span><span class="photo-summary-count">${state.remainingPhotoCount ?? state.participantCount ?? 0} photos restantes / ${state.participantCount ?? 0} participants</span></summary><div class="photo-manager-content"><p>Glisse une photo de la galerie sur un participant. Un alias partagé entre plusieurs catégories reçoit la même photo partout. Les ajouts et corrections sont publiés pour les bulletins ouverts.</p><div id="nominee-manager" class="nominee-manager"></div></div></details>
-    <section class="admin-panel"><h2>Liens nominatifs de vote</h2><p>Un lien personnel est créé pour chaque électeur. Ajoute un nom avec les suggestions ou saisis un nouveau nom ; les noms déjà associés à un lien sont ignorés. Après avoir transmis un lien, coche « Lien envoyé » : le suivi reste enregistré dans l’espace Admin.</p><div class="roster-add-row"><label class="field" for="voter-name-add">Ajouter un électeur<input id="voter-name-add" type="text" list="voter-roster-options" autocomplete="off" placeholder="Commence à écrire un nom…"><datalist id="voter-roster-options">${rosterNames.map((name) => `<option value="${escapeHtml(name)}"></option>`).join("")}</datalist></label><button class="admin-button secondary" id="add-voter-name" type="button">Ajouter à la liste</button></div><label class="field roster-field" for="voter-roster">Liste des électeurs, un nom par ligne<textarea id="voter-roster" rows="12">${escapeHtml(rosterNames.join("\n"))}</textarea></label><div class="admin-row link-create-row"><button class="admin-button" id="create-named-links" type="button">Créer les liens manquants</button><span class="admin-message" id="links-message" role="status"></span></div><div id="generated-links" class="generated-links" hidden></div></section>
+    <section class="admin-panel"><h2>Liens nominatifs de vote</h2><p>Pour inscrire les noms de la liste de préparation au scrutin, clique sur « Créer les liens manquants ». L’historique indique les liens déjà créés. Coche « Lien envoyé » après avoir transmis chaque lien.</p><div class="roster-add-row"><label class="field" for="voter-name-add">Ajouter un électeur<input id="voter-name-add" type="text" list="voter-roster-options" autocomplete="off" placeholder="Commence à écrire un nom…"><datalist id="voter-roster-options">${rosterNames.map((name) => `<option value="${escapeHtml(name)}"></option>`).join("")}</datalist></label><button class="admin-button secondary" id="add-voter-name" type="button">Ajouter à la liste</button></div><label class="field roster-field" for="voter-roster">Liste de préparation, un nom par ligne<textarea id="voter-roster" rows="12">${escapeHtml(rosterNames.join("\n"))}</textarea></label><div class="admin-row link-create-row"><button class="admin-button" id="create-named-links" type="button">Créer les liens manquants</button><span class="admin-message" id="links-message" role="status"></span></div><div id="generated-links" class="generated-links" hidden></div></section>
     <section class="admin-panel"><h2>Résultats officiels</h2><p>Les résultats sont agrégés par catégorie. Les choix individuels ne sont pas dévoilés.</p><div class="admin-row"><button class="admin-button secondary" id="load-results" type="button">Charger les résultats</button><button class="admin-button secondary" id="export-results" type="button" hidden>Exporter en CSV</button></div><div id="results-content" class="admin-results"></div></section>
     <section class="admin-panel"><h2>Clôture</h2><p>La clôture désactive immédiatement les liens encore ouverts.</p><button class="admin-button danger" id="close-vote" type="button" ${state.isOpen ? "" : "disabled"}>Clôturer le scrutin</button><span class="admin-message" id="close-message" role="status"></span></section>
     <p><a href="./">← Retour à la page publique</a></p>`;
@@ -165,9 +168,15 @@ function addVoterName() {
   const name = input.value.trim().replace(/\s+/g, " ");
   if (!name) return;
   const names = textarea.value.split(/\r?\n/).map((item) => item.trim()).filter(Boolean);
-  const key = normalizePersonName;
-  if (names.some((item) => key(item) === key(name))) {
-    showMessage("links-message", "Ce nom figure déjà dans la liste.", true);
+  const identity = voterIdentityKey(name);
+  const link = (state.links || []).find((item) => voterIdentityKey(item.name) === identity);
+  if (link) {
+    const [, status] = linkStatuses[link.status] || linkStatuses.unrecoverable;
+    showMessage("links-message", `${link.name} · ${status} · ${link.linkSent ? "Lien envoyé" : "Lien à envoyer"}`);
+    return;
+  }
+  if (names.some((item) => voterIdentityKey(item) === identity)) {
+    showMessage("links-message", `${name} figure dans la liste de préparation. Clique sur « Créer les liens manquants » pour l’inscrire au scrutin.`);
     return;
   }
   textarea.value = [...names, name].join("\n");
