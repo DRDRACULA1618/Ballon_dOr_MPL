@@ -827,7 +827,11 @@ async function assignVoterIdentity(db, voterId, proposedName, categories) {
   const linkedName = String(existing.name || '').trim().replace(/\s+/g, ' ');
   const isGenericLink = /^Bulletin \d+$/i.test(linkedName);
   const roster = await db.prepare("SELECT COALESCE(NULLIF(identity_name, ''), name) AS name FROM voters WHERE is_test = 0 AND active = 1 AND COALESCE(NULLIF(identity_name, ''), name) <> '' AND (identity_name IS NOT NULL OR name NOT GLOB 'Bulletin [0-9]*')").all();
-  const identityName = (roster.results || []).map((row) => String(row.name || '').trim().replace(/\s+/g, ' '))
+  const rosterNames = [
+    ...(roster.results || []).map((row) => String(row.name || '').trim().replace(/\s+/g, ' ')),
+    ...currentNominations(categories).flatMap((category) => category.nominees.map((nominee) => String(nominee.name || '').trim().replace(/\s+/g, ' '))),
+  ];
+  const identityName = rosterNames
     .find((name) => participantAlias(name) === participantAlias(proposedName));
   if (!identityName || (!isGenericLink && participantAlias(identityName) !== participantAlias(linkedName))) {
     return { error: fail(400, 'Choisis le nom associé à ce lien personnel.') };
@@ -902,8 +906,12 @@ async function voterChoices(db, input) {
       AND (identity_name IS NOT NULL OR name NOT GLOB 'Bulletin [0-9]*')
     ORDER BY name COLLATE NOCASE`).all();
   const namesByIdentity = new Map();
-  for (const row of nameRows.results || []) {
-    const name = String(row.name || '').trim().replace(/\s+/g, ' ');
+  const eligibleNames = [
+    ...(nameRows.results || []).map((row) => row.name),
+    ...currentNominations(catalog.categories).flatMap((category) => category.nominees.map((nominee) => nominee.name)),
+  ];
+  for (const value of eligibleNames) {
+    const name = String(value || '').trim().replace(/\s+/g, ' ');
     const key = participantAlias(name);
     if (key && !namesByIdentity.has(key)) namesByIdentity.set(key, name);
   }

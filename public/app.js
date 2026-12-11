@@ -158,35 +158,95 @@ function formatDeadline(value) {
 }
 
 async function renderVerification(existingSession = false) {
-  app.innerHTML = `${topbar("Accès électeur")}<main class="state-view auth-view"><div class="state-icon" aria-hidden="true">✉</div><h1>Choisis ton nom</h1><p>Commence à écrire ton nom puis sélectionne la bonne suggestion. Si tu es nominé, tu ne pourras pas voter pour toi-même dans les catégories.</p><label class="voter-name-field" for="voter-name">Ton nom<input id="voter-name" type="text" list="voter-name-options" autocomplete="off" placeholder="Écris ton nom…" required disabled><datalist id="voter-name-options"></datalist></label><button class="primary-button" id="open-ballot" type="button" disabled>Ouvrir mon bulletin de vote <span class="button-arrow" aria-hidden="true">→</span></button><p class="form-message" id="auth-message" role="status"></p><p class="auth-note">Le lien personnel permet un seul vote. Garde-le privé.</p></main><footer class="site-footer"><span>Un seul bulletin par lien personnel.</span></footer>`;
+  app.innerHTML = `${topbar("Accès électeur")}<main class="state-view auth-view"><div class="state-icon" aria-hidden="true">✉</div><h1>Choisis ton nom</h1><p>Commence à écrire ton nom puis sélectionne la bonne suggestion. Si tu es nominé, tu ne pourras pas voter pour toi-même dans les catégories.</p><label class="voter-name-field" for="voter-name">Ton nom<input id="voter-name" type="text" autocomplete="off" autocapitalize="words" aria-autocomplete="list" aria-controls="voter-name-suggestions" aria-expanded="false" role="combobox" placeholder="Écris ton nom…" required disabled></label><div id="voter-name-suggestions" class="voter-name-suggestions" role="listbox" aria-label="Suggestions de noms" hidden></div><button class="primary-button" id="open-ballot" type="button" disabled>Ouvrir mon bulletin de vote <span class="button-arrow" aria-hidden="true">→</span></button><p class="form-message" id="auth-message" role="status"></p><p class="auth-note">Le lien personnel permet un seul vote. Garde-le privé.</p></main><footer class="site-footer"><span>Un seul bulletin par lien personnel.</span></footer>`;
 
   const select = document.querySelector("#voter-name");
+  const suggestions = document.querySelector("#voter-name-suggestions");
   const openButton = document.querySelector("#open-ballot");
   const message = document.querySelector("#auth-message");
   let existingIdentity = "";
   let voterNames = [];
-  const canonicalName = (value) => voterNames.find((name) => name.localeCompare(value.trim(), "fr", { sensitivity: "base" }) === 0) || "";
+  let selectedVoterName = "";
+  let activeSuggestion = -1;
+  const canonicalName = (value) => voterNames.find((name) => normalizePersonName(name) === normalizePersonName(value)) || "";
+  const closeSuggestions = () => {
+    suggestions.hidden = true;
+    select.setAttribute("aria-expanded", "false");
+    activeSuggestion = -1;
+  };
+  const chooseName = (name) => {
+    select.value = name;
+    selectedVoterName = name;
+    openButton.disabled = false;
+    message.classList.remove("visible", "error");
+    closeSuggestions();
+  };
+  const showSuggestions = (query = "") => {
+    const key = normalizePersonName(query);
+    const matches = voterNames.filter((name) => !key || normalizePersonName(name).includes(key)).slice(0, 12);
+    suggestions.replaceChildren(...matches.map((name, index) => {
+      const option = document.createElement("button");
+      option.type = "button";
+      option.className = "voter-name-option";
+      option.setAttribute("role", "option");
+      option.setAttribute("aria-selected", "false");
+      option.dataset.voterName = name;
+      option.textContent = name;
+      option.addEventListener("pointerdown", (event) => event.preventDefault());
+      option.addEventListener("click", () => chooseName(name));
+      if (index === 0 && key) option.classList.add("is-match");
+      return option;
+    }));
+    suggestions.hidden = matches.length === 0;
+    select.setAttribute("aria-expanded", String(matches.length > 0));
+    activeSuggestion = -1;
+  };
   try {
     const source = existingSession ? { session: sessionToken } : { token: inviteToken };
     const result = await api("getVoterNames", source);
     existingIdentity = result.identityName || "";
     voterNames = result.names || [];
-    document.querySelector("#voter-name-options").replaceChildren(...voterNames.map((name) => new Option(name)));
     select.disabled = false;
-    if (existingIdentity) select.value = existingIdentity;
-    openButton.disabled = !canonicalName(select.value);
+    if (existingIdentity) {
+      const matched = canonicalName(existingIdentity);
+      if (matched) chooseName(matched);
+      else select.value = existingIdentity;
+    } else showSuggestions();
   } catch (error) {
     message.textContent = error.message || "La liste des noms n’a pas pu être chargée.";
     message.classList.add("visible", "error");
   }
   select.addEventListener("input", () => {
     const matchedName = canonicalName(select.value);
-    if (matchedName) select.value = matchedName;
-    openButton.disabled = !matchedName;
+    selectedVoterName = matchedName;
+    openButton.disabled = !selectedVoterName;
     message.classList.remove("visible", "error");
+    showSuggestions(select.value);
+  });
+  select.addEventListener("focus", () => showSuggestions(select.value));
+  select.addEventListener("keydown", (event) => {
+    const options = [...suggestions.querySelectorAll(".voter-name-option")];
+    if (event.key === "ArrowDown" && options.length) {
+      event.preventDefault();
+      activeSuggestion = (activeSuggestion + 1) % options.length;
+    } else if (event.key === "ArrowUp" && options.length) {
+      event.preventDefault();
+      activeSuggestion = (activeSuggestion - 1 + options.length) % options.length;
+    } else if (event.key === "Enter" && activeSuggestion >= 0 && options[activeSuggestion]) {
+      event.preventDefault();
+      chooseName(options[activeSuggestion].dataset.voterName);
+      return;
+    } else if (event.key === "Escape") {
+      closeSuggestions();
+      return;
+    } else return;
+    options.forEach((option, index) => {
+      option.setAttribute("aria-selected", String(index === activeSuggestion));
+      if (index === activeSuggestion) option.scrollIntoView({ block: "nearest" });
+    });
   });
   openButton.addEventListener("click", async () => {
-    const voterName = canonicalName(select.value);
+    const voterName = selectedVoterName || canonicalName(select.value);
     if (!voterName) return;
     openButton.disabled = true;
     openButton.textContent = "Ouverture du bulletin…";
@@ -206,7 +266,7 @@ async function renderVerification(existingSession = false) {
     } catch (error) {
       message.textContent = error.message;
       message.classList.add("visible", "error");
-      openButton.disabled = !select.value;
+      openButton.disabled = !selectedVoterName;
       openButton.innerHTML = 'Ouvrir mon bulletin de vote <span class="button-arrow" aria-hidden="true">→</span>';
     }
   });
