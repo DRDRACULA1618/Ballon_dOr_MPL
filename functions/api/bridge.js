@@ -6,6 +6,7 @@ import { isGenericBallotName, normalizePersonName, voterIdentityKey } from "../.
 
 const SESSION_LIFETIME_MS = 20 * 60 * 1000;
 const TEST_LINK_LIFETIME_MS = 60 * 60 * 1000;
+const TEAM_LINK_TOKEN_HASH = "e019de39d998e64b09832e6c50dc5887aa54ed75a92f327856878260c2708cf8";
 
 function reply(body, status = 200) {
   return new Response(JSON.stringify(body), {
@@ -1095,6 +1096,7 @@ export async function onRequestPost({ request, env }) {
   try {
     if (input.action === "adminGetLibraryPhoto") return await adminGetLibraryPhoto(env.DB, env, input, request);
     if (input.action === "publicLineup") {
+      if (!safeEqual(await digest(input.accessToken || ''), TEAM_LINK_TOKEN_HASH)) return fail(404, "Cette adresse d’équipe type n’est plus disponible.");
       try {
         return await publicLineup(env.DB);
       } catch (error) {
