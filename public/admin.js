@@ -7,6 +7,16 @@ let resultData = null;
 const galleryPreviews = new Map();
 let galleryObserver;
 
+const initialVoterRoster = [
+  "Mahmoud", "Blaise Loboué", "Brice", "Doudou", "Magdi", "Adjoumani", "Hossane Kader",
+  "Ange, le Corps du Désir", "Qays", "Tonton Moritie", "Sidick", "Youcef", "Pelo", "Amadou",
+  "Cyrille", "Sheva", "Isco", "Asco", "Abraham", "Jean René", "Youyou", "Franck Gogo",
+  "Adams", "Jean-Marcel TV", "Gaoussou Diabagaté", "Bley Alexandre", "Jean Marie", "Louis Roland",
+  "Momo Ouattara", "Zaha", "Dodji", "Yello", "Jean Laurent Likikouet", "Zokou", "Momo Dramera",
+  "Guillaume", "Ben Ouattara", "Youssef", "Hugo Esmel", "Narcisse Kambire", "Fah Sanogo",
+  "Ali Chenet Barry", "Milito", "Marc Yvan", "Junior Rasta",
+];
+
 const escapeHtml = (value) => String(value).replace(/[&<>"']/g, (char) => ({
   "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;",
 }[char]));
@@ -51,7 +61,8 @@ function renderLinks(links, expiresAt) {
       const copy = item.url ? '<button class="admin-button secondary copy-link" type="button">Copier</button>' : '';
       const disable = ['available', 'unrecoverable'].includes(item.status) ? '<button class="admin-button danger disable-link" data-link-id="' + escapeHtml(item.id) + '" type="button">Désactiver</button>' : '';
       const expiry = new Date(item.expiresAt).toLocaleString('fr-FR', { timeZone: 'Africa/Abidjan' });
-      return '<article class="generated-link-card"><div class="generated-link-top"><strong>' + escapeHtml(item.name) + '</strong><span class="link-status ' + status[2] + '"><span aria-hidden="true">' + status[0] + '</span> ' + status[1] + '</span></div><div class="generated-link-url">' + url + '</div><div class="generated-link-bottom"><small>Expire le ' + escapeHtml(expiry) + ' · Abidjan</small><div class="generated-link-actions">' + copy + disable + '</div></div></article>';
+      const sent = '<label class="link-sent-control"><input class="mark-link-sent" type="checkbox" data-link-id="' + escapeHtml(item.id) + '" ' + (item.linkSent ? 'checked' : '') + '> Lien envoyé</label>';
+      return '<article class="generated-link-card"><div class="generated-link-top"><strong>' + escapeHtml(item.name) + '</strong><span class="link-status ' + status[2] + '"><span aria-hidden="true">' + status[0] + '</span> ' + status[1] + '</span></div><div class="generated-link-url">' + url + '</div><div class="generated-link-bottom"><small>Expire le ' + escapeHtml(expiry) + ' · Abidjan</small><div class="generated-link-actions">' + copy + disable + '</div></div>' + sent + '</article>';
     }).join('') + '</div>' : '<p class="field-note">Aucun lien personnel n’a encore été créé.</p>');
   section.querySelectorAll('.copy-link').forEach((button) => button.addEventListener('click', async () => {
     const input = button.closest('.generated-link-card').querySelector('input');
@@ -59,6 +70,20 @@ function renderLinks(links, expiresAt) {
     catch { input.select(); button.textContent = 'Sélectionne puis Ctrl+C'; }
   }));
   section.querySelectorAll('.disable-link').forEach((button) => button.addEventListener('click', () => disableOfficialLink(button.dataset.linkId)));
+  section.querySelectorAll('.mark-link-sent').forEach((checkbox) => checkbox.addEventListener('change', async () => {
+    const previousValue = !checkbox.checked;
+    checkbox.disabled = true;
+    try {
+      await api('adminSetOfficialLinkSent', { linkId: checkbox.dataset.linkId, sent: checkbox.checked });
+      const item = (state?.links || []).find((link) => link.id === checkbox.dataset.linkId);
+      if (item) item.linkSent = checkbox.checked;
+    } catch (error) {
+      checkbox.checked = previousValue;
+      showMessage('links-message', error.message, true);
+    } finally {
+      checkbox.disabled = false;
+    }
+  }));
 }
 function renderResults(data) {
   resultData = data;
@@ -81,6 +106,10 @@ function renderResults(data) {
 
 function renderDashboard(nextState, links = null) {
   state = nextState;
+  const rosterNames = [...new Set([
+    ...initialVoterRoster,
+    ...(state.links || []).map((link) => link.name).filter((name) => name && !/^Bulletin \d+$/i.test(name)),
+  ])];
   const cards = announcementCards(state.categories, state.photoLibrary);
   const warning = state.pending?.length
     ? `<aside class="notice"><span class="notice-icon">!</span><div><strong>Le catalogue comporte des éléments à vérifier.</strong><ul>${state.pending.map((item) => `<li>${escapeHtml(item)}</li>`).join("")}</ul><p>Confirme les catégories et les noms avant de partager les liens du scrutin.</p></div></aside>`
@@ -92,7 +121,7 @@ function renderDashboard(nextState, links = null) {
     <section class="admin-panel"><h2>État du scrutin</h2><div class="live-stats"><p><strong>${state.officialBallots}</strong><span>votes officiels</span></p><p><strong>${state.officialLinks}</strong><span>liens non utilisés</span></p><p><strong>${state.testBallots}</strong><span>anciens tests isolés</span></p></div><p class="field-note">Clôture configurée : ${escapeHtml(closeDate)} · fuseau Abidjan.</p><button class="admin-button secondary" id="refresh-state" type="button">Actualiser l’état</button></section>
     <section class="admin-panel"><h2>Cartes des nominés</h2><div class="admin-row"><label class="field">Catégorie<select id="poster-category">${cards.map((card,i)=>`<option value="${i}">${escapeHtml(card.title)}</option>`).join("")}</select></label><button class="admin-button" id="poster-pdf" type="button">Télécharger le PDF</button><button class="admin-button secondary" id="poster-png" type="button">Télécharger l’image PNG</button></div><p id="poster-status" role="status"></p></section>
     <details class="admin-panel admin-collapsible photo-manager-panel" id="photo-manager-panel" open><summary><span><strong>Gérer les joueurs, alias et photos</strong><small>Répartis les portraits et corrige les alias</small></span><span class="photo-summary-count">${state.remainingPhotoCount ?? state.participantCount ?? 0} photos restantes / ${state.participantCount ?? 0} participants</span></summary><div class="photo-manager-content"><p>Glisse une photo de la galerie sur un participant. Un alias partagé entre plusieurs catégories reçoit la même photo partout. Les ajouts et corrections sont publiés pour les bulletins ouverts.</p><div id="nominee-manager" class="nominee-manager"></div></div></details>
-    <section class="admin-panel"><h2>Liens personnels de vote</h2><p>Les liens générés restent disponibles dans cet espace après reconnexion. Tu peux désactiver chaque lien séparément ou en ajouter de nouveaux sans invalider les liens existants. Choisis entre 1 et 1 000 liens par création ; le nombre total n’est pas plafonné.</p><div class="admin-row link-create-row"><label class="field quantity-field" for="link-count">Nombre de liens à ajouter<input id="link-count" type="number" min="1" max="1000" step="1" value="7" /></label><button class="admin-button" id="create-official-links" type="button">Créer les liens</button><span class="admin-message" id="links-message" role="status"></span></div><div id="generated-links" class="generated-links" hidden></div></section>
+    <section class="admin-panel"><h2>Liens nominatifs de vote</h2><p>Un lien personnel est créé pour chaque électeur. Ajoute un nom avec les suggestions ou saisis un nouveau nom ; les noms déjà associés à un lien sont ignorés. Après avoir transmis un lien, coche « Lien envoyé » : le suivi reste enregistré dans l’espace Admin.</p><div class="roster-add-row"><label class="field" for="voter-name-add">Ajouter un électeur<input id="voter-name-add" type="text" list="voter-roster-options" autocomplete="off" placeholder="Commence à écrire un nom…"><datalist id="voter-roster-options">${rosterNames.map((name) => `<option value="${escapeHtml(name)}"></option>`).join("")}</datalist></label><button class="admin-button secondary" id="add-voter-name" type="button">Ajouter à la liste</button></div><label class="field roster-field" for="voter-roster">Liste des électeurs, un nom par ligne<textarea id="voter-roster" rows="12">${escapeHtml(rosterNames.join("\n"))}</textarea></label><div class="admin-row link-create-row"><button class="admin-button" id="create-named-links" type="button">Créer les liens manquants</button><span class="admin-message" id="links-message" role="status"></span></div><div id="generated-links" class="generated-links" hidden></div></section>
     <section class="admin-panel"><h2>Résultats officiels</h2><p>Les résultats sont agrégés par catégorie. Les choix individuels ne sont pas dévoilés.</p><div class="admin-row"><button class="admin-button secondary" id="load-results" type="button">Charger les résultats</button><button class="admin-button secondary" id="export-results" type="button" hidden>Exporter en CSV</button></div><div id="results-content" class="admin-results"></div></section>
     <section class="admin-panel"><h2>Clôture</h2><p>La clôture désactive immédiatement les liens encore ouverts.</p><button class="admin-button danger" id="close-vote" type="button" ${state.isOpen ? "" : "disabled"}>Clôturer le scrutin</button><span class="admin-message" id="close-message" role="status"></span></section>
     <p><a href="./">← Retour à la page publique</a></p>`;
@@ -119,10 +148,30 @@ function renderDashboard(nextState, links = null) {
   }
   if (resultData) renderResults(resultData);
   document.querySelector("#refresh-state").addEventListener("click", refreshState);
-  document.querySelector("#create-official-links").addEventListener("click", createOfficialLinks);
+  document.querySelector("#create-named-links").addEventListener("click", createNamedLinks);
+  document.querySelector("#add-voter-name").addEventListener("click", addVoterName);
+  document.querySelector("#voter-name-add").addEventListener("keydown", (event) => {
+    if (event.key === "Enter") { event.preventDefault(); addVoterName(); }
+  });
   document.querySelector("#load-results").addEventListener("click", loadResults);
   document.querySelector("#export-results").addEventListener("click", exportResults);
   document.querySelector("#close-vote").addEventListener("click", closeVote);
+}
+
+function addVoterName() {
+  const input = document.querySelector("#voter-name-add");
+  const textarea = document.querySelector("#voter-roster");
+  const name = input.value.trim().replace(/\s+/g, " ");
+  if (!name) return;
+  const names = textarea.value.split(/\r?\n/).map((item) => item.trim()).filter(Boolean);
+  const key = (value) => value.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLocaleLowerCase("fr");
+  if (names.some((item) => key(item) === key(name))) {
+    showMessage("links-message", "Ce nom figure déjà dans la liste.", true);
+    return;
+  }
+  textarea.value = [...names, name].join("\n");
+  input.value = "";
+  showMessage("links-message", `${name} ajouté à la liste. Clique sur « Créer les liens manquants » pour générer son lien.`);
 }
 
 async function refreshState() {
@@ -144,6 +193,23 @@ async function createOfficialLinks() {
     resultData = null;
     renderDashboard(await api('adminState'));
     showMessage('links-message', count + ' lien(s) ajouté(s). Ils sont conservés dans cet espace.');
+  } catch (error) {
+    showMessage('links-message', error.message, true);
+    button.disabled = false;
+  }
+}
+
+async function createNamedLinks() {
+  const button = document.querySelector('#create-named-links');
+  const names = document.querySelector('#voter-roster').value.split(/\r?\n/).map((name) => name.trim()).filter(Boolean);
+  if (!names.length) return showMessage('links-message', 'Ajoute au moins un nom.', true);
+  button.disabled = true;
+  showMessage('links-message', 'Création des liens nominatifs…');
+  try {
+    const result = await api('adminCreateOfficialLinks', { names });
+    resultData = null;
+    renderDashboard(await api('adminState'));
+    showMessage('links-message', result.skipped ? 'Tous ces noms ont déjà un lien.' : `${result.links.length} lien(s) nominatif(s) créé(s). Les noms déjà associés à un lien ont été ignorés.`);
   } catch (error) {
     showMessage('links-message', error.message, true);
     button.disabled = false;

@@ -31,6 +31,18 @@ if (fragment) {
   try { inviteToken = decodeURIComponent(fragment[1]); } catch { inviteToken = ""; }
   window.history.replaceState({}, "", `${window.location.pathname}${window.location.search}`);
 }
+const participantKey = (value) => {
+  const key = String(value || "").trim().replace(/\s+/g, " ").normalize("NFC").toLocaleLowerCase("fr");
+  const aliases = new Map([
+    ["gaoussou diabagate", "gaoussou"], ["gaoussou diabaté", "gaoussou"],
+    ["blaise loboue", "blaise"], ["blaise loboué", "blaise"],
+    ["hossane kader", "kader"], ["dodji", "dodji d."],
+    ["jean-marcel tv", "tehui"], ["jean martial tehui", "tehui"],
+    ["zaha zokou", "zaha"],
+  ]);
+  return aliases.get(key) || key;
+};
+let currentVoterName = "";
 const escapeHtml = (value) => String(value).replace(/[&<>"']/g, (char) => ({
   "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;",
 }[char]));
@@ -144,39 +156,77 @@ function formatDeadline(value) {
   return `Clôture le ${new Intl.DateTimeFormat("fr-FR", { dateStyle: "medium", timeStyle: "medium", timeZone: "Africa/Abidjan" }).format(date)} GMT`;
 }
 
-function renderVerification() {
-  app.innerHTML = `${topbar("Accès électeur")}<main class="state-view auth-view"><div class="state-icon" aria-hidden="true">✉</div><h1>Ouvre ton bulletin</h1><p>Ce lien personnel permet un seul vote. Il expirera après la soumission ou à la fin de la période du test.</p><button class="primary-button" id="open-ballot" type="button">Ouvrir mon bulletin <span class="button-arrow" aria-hidden="true">→</span></button><p class="form-message" id="auth-message" role="status"></p><p class="auth-note">Garde ce lien privé. Une fois le bulletin soumis, il ne pourra plus servir.</p></main><footer class="site-footer"><span>Un seul bulletin par lien personnel.</span></footer>`;
+async function renderVerification(existingSession = false) {
+  app.innerHTML = `${topbar("Accès électeur")}<main class="state-view auth-view"><div class="state-icon" aria-hidden="true">✉</div><h1>Choisis ton nom</h1><p>Commence à écrire ton nom puis sélectionne la bonne suggestion. Si tu es nominé, tu ne pourras pas voter pour toi-même dans les catégories.</p><label class="voter-name-field" for="voter-name">Ton nom<input id="voter-name" type="text" list="voter-name-options" autocomplete="off" placeholder="Écris ton nom…" required disabled><datalist id="voter-name-options"></datalist></label><button class="primary-button" id="open-ballot" type="button" disabled>Ouvrir mon bulletin de vote <span class="button-arrow" aria-hidden="true">→</span></button><p class="form-message" id="auth-message" role="status"></p><p class="auth-note">Le lien personnel permet un seul vote. Garde-le privé.</p></main><footer class="site-footer"><span>Un seul bulletin par lien personnel.</span></footer>`;
 
+  const select = document.querySelector("#voter-name");
   const openButton = document.querySelector("#open-ballot");
   const message = document.querySelector("#auth-message");
+  let existingIdentity = "";
+  let voterNames = [];
+  const canonicalName = (value) => voterNames.find((name) => name.localeCompare(value.trim(), "fr", { sensitivity: "base" }) === 0) || "";
+  try {
+    const source = existingSession ? { session: sessionToken } : { token: inviteToken };
+    const result = await api("getVoterNames", source);
+    existingIdentity = result.identityName || "";
+    voterNames = result.names || [];
+    document.querySelector("#voter-name-options").replaceChildren(...voterNames.map((name) => new Option(name)));
+    select.disabled = false;
+    if (existingIdentity) select.value = existingIdentity;
+    openButton.disabled = !canonicalName(select.value);
+  } catch (error) {
+    message.textContent = error.message || "La liste des noms n’a pas pu être chargée.";
+    message.classList.add("visible", "error");
+  }
+  select.addEventListener("input", () => {
+    const matchedName = canonicalName(select.value);
+    if (matchedName) select.value = matchedName;
+    openButton.disabled = !matchedName;
+    message.classList.remove("visible", "error");
+  });
   openButton.addEventListener("click", async () => {
+    const voterName = canonicalName(select.value);
+    if (!voterName) return;
     openButton.disabled = true;
     openButton.textContent = "Ouverture du bulletin…";
     message.classList.remove("visible", "error");
     try {
-      const result = await api("claimInvite", { token: inviteToken });
-      sessionToken = result.session;
-      sessionStorage.setItem(sessionKey, sessionToken);
-      inviteToken = "";
+      const result = existingSession
+        ? await api("setVoterIdentity", { session: sessionToken, voterName })
+        : await api("claimInvite", { token: inviteToken, voterName });
+      if (!existingSession) {
+        sessionToken = result.session;
+        sessionStorage.setItem(sessionKey, sessionToken);
+        inviteToken = "";
+      }
+      currentVoterName = result.voterName;
+      sessionStorage.setItem("mpl-voter-name", result.voterName);
       await loadBallot();
     } catch (error) {
       message.textContent = error.message;
       message.classList.add("visible", "error");
-      openButton.disabled = false;
-      openButton.innerHTML = 'Réessayer <span class="button-arrow" aria-hidden="true">→</span>';
+      openButton.disabled = !select.value;
+      openButton.innerHTML = 'Ouvrir mon bulletin de vote <span class="button-arrow" aria-hidden="true">→</span>';
     }
   });
 }
 
-function renderCategory(item, index) {
+function renderCategory(item, index, voterName = "") {
   const nomineeCards = item.nominees.map((candidate, nomineeIndex) => {
     const ordinal = String(nomineeIndex + 1).padStart(2, "0");
+    const isSelf = participantKey(candidate.name) === participantKey(voterName);
     const portrait = `<span class="nominee-avatar" aria-hidden="true">${candidate.photoUrl ? `<img src="${escapeHtml(candidate.photoUrl)}" alt="" loading="lazy">` : `<span>${escapeHtml(candidate.name.trim().slice(0,1).toUpperCase() || "?")}</span>`}</span><span class="nominee-copy"><span class="nominee-tag">NOMINÉ · ${ordinal}</span><span class="candidate-name">${escapeHtml(candidate.name)}</span><span class="nominee-subtitle">${escapeHtml(item.title)}</span></span>`;
+    if (item.id === BALLON_DOR && isSelf) {
+      return `<div class="candidate nominee-glass nominee-self" data-nominee="${escapeHtml(candidate.id)}" aria-disabled="true"><span class="candidate-inner">${portrait}</span><span class="nominee-footer">Tu ne peux pas voter pour toi-même</span></div>`;
+    }
     if (item.id === BALLON_DOR) {
       const options = rankLabels.map((label, i) =>
         `<option value="${i + 1}">${label}</option>`
       ).join("");
       return `<div class="candidate nominee-glass" data-nominee="${candidate.id}"><span class="candidate-inner">${portrait}</span><label class="nominee-footer">Place de ${escapeHtml(candidate.name)} <select data-rank="${candidate.id}" aria-label="Place de ${escapeHtml(candidate.name)}"><option value="">Hors du trio</option>${options}</select></label></div>`;
+    }
+    if (isSelf) {
+      return `<div class="candidate nominee-glass nominee-self" data-nominee="${escapeHtml(candidate.id)}" aria-disabled="true"><span class="candidate-inner">${portrait}</span><span class="nominee-footer">Tu ne peux pas voter pour toi-même</span></div>`;
     }
     return `<label class="candidate nominee-glass"><input type="radio" name="${item.id}" value="${candidate.id}" aria-label="${escapeHtml(candidate.name)} — ${escapeHtml(item.title)}"><span class="candidate-inner">${portrait}<span class="pick-mark" aria-hidden="true">✓</span></span><span class="nominee-footer"><span class="nominee-action">Sélectionner ce nominé</span><span class="nominee-selected">Sélectionné sur votre bulletin</span></span></label>`;
   }).join("");
@@ -185,15 +235,16 @@ function renderCategory(item, index) {
 
 function renderBallot(data, isDemo = false) {
   const categories = data.categories;
+  currentVoterName = isDemo ? "" : (data.voterName || currentVoterName || sessionStorage.getItem("mpl-voter-name") || "");
   const nomineeCount = categories.reduce((total, category) => total + category.nominees.length, 0);
   const previewRibbon = `<div class="demo-ribbon">Aperçu partagé — aucun vote ne sera envoyé ni enregistré. Les catégories et nominations pourront évoluer avant l’ouverture.</div>`;
   const footer = isDemo
     ? `<footer class="site-footer"><span>Aperçu public — aucun bulletin n’est collecté.</span></footer>`
     : `<footer class="site-footer"><span>Les bulletins sont conservés dans un fichier maître privé.</span><a href="./equipe-type.html">Équipe type collective</a><a href="./admin.html">Espace organisateur</a></footer>`;
   const heroBallArt = `<div class="hero-ball-stage" aria-hidden="true"><div class="hero-ball-halo"></div><div class="hero-ball-orbit"></div><svg class="hero-ball" viewBox="0 0 220 220"><defs><radialGradient id="heroBallSurface" cx="32%" cy="25%"><stop stop-color="#fff"/><stop offset=".48" stop-color="#f5f5f3"/><stop offset=".82" stop-color="#d6d8dc"/><stop offset="1" stop-color="#858b94"/></radialGradient><clipPath id="heroBallClip"><circle cx="110" cy="110" r="91"/></clipPath></defs><circle cx="110" cy="110" r="92" fill="url(#heroBallSurface)" stroke="#f5f5f5" stroke-width="2"/><g clip-path="url(#heroBallClip)" fill="#090a0c" stroke="#f7f7f5" stroke-width="5" stroke-linejoin="round"><path d="m110 68 28 20-11 33h-34L82 88z"/><path d="m110 68 8-48 35-20 27 27-11 42-31 19z"/><path d="m82 88-46-9-23-34 20-35 42-4 25 27z"/><path d="m93 121-28 33-43 3-18-34 15-40 40-4z"/><path d="m127 121 28 33 43 3 18-34-15-40-40-4z"/><path d="m93 121 34 0 17 39-13 41-39 15-28-30 1-42z"/></g><ellipse cx="79" cy="53" rx="38" ry="17" fill="#fff" opacity=".36" transform="rotate(-33 79 53)"/><circle cx="110" cy="110" r="91" fill="none" stroke="rgba(255,255,255,.34)" stroke-width="1"/></svg><span class="hero-art-caption">LE PALMARÈS MPL · 2026</span></div>`;
-  app.innerHTML = `${topbar(isDemo ? "Aperçu partagé" : "Vote des supporters", data.title || ballot.title, isDemo ? "./?demo=1" : "./")}<section id="accueil" class="hero"><div class="hero-inner"><div class="hero-copy"><p class="eyebrow">LE RENDEZ-VOUS DES CHAMPIONS</p><h1>Une saison.<br><span>Des légendes.</span></h1><p class="hero-subtitle">Supporters du CLUB MPL 11, exprimez votre voix pour élire les figures marquantes de la saison. Chaque bulletin demeure strictement confidentiel jusqu’à la proclamation officielle.</p><div class="hero-meta"><span><i class="meta-dot"></i>${categories.length} catégories</span><span><i class="meta-dot"></i>${nomineeCount} nominations</span><span class="deadline-meta">${escapeHtml(formatDeadline(data.closesAt))}</span></div></div>${heroBallArt}</div></section><section class="hero-info" aria-label="Calendrier et consignes"><article id="calendrier" class="liquid-glass info-panel"><p class="info-kicker">CALENDRIER OFFICIEL</p><h2>Clôture du scrutin</h2><p class="info-date">${escapeHtml(formatDeadline(data.closesAt))}</p><p class="info-copy" role="timer" id="vote-countdown" aria-label="Temps restant avant la clôture"></p></article><article id="consignes" class="liquid-glass info-panel"><p class="info-kicker blue">CONSIGNES DE VOTE</p><h2>Comment voter</h2><ul><li>Choisis un nominé par catégorie et classe trois finalistes au Ballon d’Or.</li><li>Vérifie tes choix avant de soumettre le bulletin.</li><li>Après soumission, ton lien ne pourra plus être réutilisé.</li></ul></article></section><main class="main-wrap">${isDemo ? previewRibbon : ""}<section class="progress-panel" aria-label="Progression du bulletin"><div class="progress-copy"><span class="progress-title">Ton palmarès</span><span id="progress-count" class="progress-count">0 catégorie sur ${categories.length} complétée</span></div><div class="progress-track" role="progressbar" aria-label="Catégories complétées" aria-valuemin="0" aria-valuemax="${categories.length}" aria-valuenow="0"><div id="progress-fill" class="progress-fill"></div></div><span id="progress-badge" class="progress-badge">0 / ${categories.length}</span></section><div class="section-heading"><div><p class="section-kicker">LE CHOIX DES SUPPORTERS</p><h2>Choisissez vos lauréats par catégorie</h2><p>Pour le Ballon d’Or, attribuez la première, la deuxième et la troisième place.</p></div><span class="section-counter">${String(categories.length).padStart(2, "0")} CATÉGORIES</span></div><form id="vote-form" novalidate><div class="category-list">${categories.map(renderCategory).join("")}</div><section class="team-area" id="my-team" aria-labelledby="team-heading"><h2 id="team-heading">Compose ton équipe type</h2><section id="team-editor"></section><p>Ton onze sera compté à l’envoi du bulletin.</p></section><p><a href="./equipe-type.html" target="_blank" rel="noopener">Voir l’équipe type collective ↗</a></p><div class="form-message" id="form-message" role="alert"></div><div id="soumission" class="submit-area"><p class="submit-note">${isDemo ? "La confirmation sera simulée dans cette maquette; aucun vote réel ne sera enregistré." : "Après l’envoi, ton lien personnel sera désactivé et ne pourra plus servir à voter une deuxième fois."}</p><button class="primary-button" type="submit" id="submit-vote" disabled>Soumettre mon vote<span class="button-arrow" aria-hidden="true">→</span></button></div></form></main>${footer}`;
+  app.innerHTML = `${topbar(isDemo ? "Aperçu partagé" : "Vote des supporters", data.title || ballot.title, isDemo ? "./?demo=1" : "./")}<section id="accueil" class="hero"><div class="hero-inner"><div class="hero-copy"><p class="eyebrow">LE RENDEZ-VOUS DES CHAMPIONS</p><h1>Une saison.<br><span>Des légendes.</span></h1><p class="hero-subtitle">Supporters du CLUB MPL 11, exprimez votre voix pour élire les figures marquantes de la saison. Chaque bulletin demeure strictement confidentiel jusqu’à la proclamation officielle.</p><div class="hero-meta"><span><i class="meta-dot"></i>${categories.length} catégories</span><span><i class="meta-dot"></i>${nomineeCount} nominations</span><span class="deadline-meta">${escapeHtml(formatDeadline(data.closesAt))}</span></div></div>${heroBallArt}</div></section><section class="hero-info" aria-label="Calendrier et consignes"><article id="calendrier" class="liquid-glass info-panel"><p class="info-kicker">CALENDRIER OFFICIEL</p><h2>Clôture du scrutin</h2><p class="info-date">${escapeHtml(formatDeadline(data.closesAt))}</p><p class="info-copy" role="timer" id="vote-countdown" aria-label="Temps restant avant la clôture"></p></article><article id="consignes" class="liquid-glass info-panel"><p class="info-kicker blue">CONSIGNES DE VOTE</p><h2>Comment voter</h2><ul><li>Choisis un nominé par catégorie et classe trois finalistes au Ballon d’Or.</li><li>Vérifie tes choix avant de soumettre le bulletin.</li><li>Après soumission, ton lien ne pourra plus être réutilisé.</li></ul></article></section><main class="main-wrap">${isDemo ? previewRibbon : ""}<section class="progress-panel" aria-label="Progression du bulletin"><div class="progress-copy"><span class="progress-title">Ton palmarès</span><span id="progress-count" class="progress-count">0 catégorie sur ${categories.length} complétée</span></div><div class="progress-track" role="progressbar" aria-label="Catégories complétées" aria-valuemin="0" aria-valuemax="${categories.length}" aria-valuenow="0"><div id="progress-fill" class="progress-fill"></div></div><span id="progress-badge" class="progress-badge">0 / ${categories.length}</span></section><div class="section-heading"><div><p class="section-kicker">LE CHOIX DES SUPPORTERS</p><h2>Choisissez vos lauréats par catégorie</h2><p>Pour le Ballon d’Or, attribuez la première, la deuxième et la troisième place.</p></div><span class="section-counter">${String(categories.length).padStart(2, "0")} CATÉGORIES</span></div><form id="vote-form" novalidate><div class="category-list">${categories.map((category, index) => renderCategory(category, index, currentVoterName)).join("")}</div><section class="team-area" id="my-team" aria-labelledby="team-heading"><h2 id="team-heading">Compose ton équipe type</h2><section id="team-editor"></section><p>Ton onze sera compté à l’envoi du bulletin.</p></section><p><a href="./equipe-type.html" target="_blank" rel="noopener">Voir l’équipe type collective ↗</a></p><div class="form-message" id="form-message" role="alert"></div><div id="soumission" class="submit-area"><p class="submit-note">${isDemo ? "La confirmation sera simulée dans cette maquette; aucun vote réel ne sera enregistré." : "Après l’envoi, ton lien personnel sera désactivé et ne pourra plus servir à voter une deuxième fois."}</p><button class="primary-button" type="submit" id="submit-vote" disabled>Soumettre mon vote<span class="button-arrow" aria-hidden="true">→</span></button></div></form></main>${footer}`;
 
-  const teamEditor = editor(app.querySelector("#team-editor"), data.players || roster(categories), teamStorageKey + "-draft");
+  const teamEditor = editor(app.querySelector("#team-editor"), (data.players || roster(categories)).filter(player => participantKey(player.name) !== participantKey(currentVoterName)), teamStorageKey + "-draft");
   const form = document.querySelector("#vote-form");
   const sendButton = document.querySelector("#submit-vote");
   const message = document.querySelector("#form-message");
@@ -330,12 +381,16 @@ function applyLiveCatalog(data) {
       const input = app.querySelector(`input[type="radio"][name="${CSS.escape(category.id)}"][value="${CSS.escape(candidate.id)}"]`);
       const card = input?.closest(".candidate") || app.querySelector(`[data-nominee="${CSS.escape(candidate.id)}"]`);
       if (!card) continue;
-      input?.setAttribute("aria-label", candidate.name + " — " + category.title);
+      const isSelf = participantKey(candidate.name) === participantKey(data.voterName || currentVoterName);
+      if (input) input.disabled = isSelf;
+      card.classList.toggle("nominee-self", isSelf);
       const name = card.querySelector(".candidate-name");
       const subtitle = card.querySelector(".nominee-subtitle");
       if (name) name.textContent = candidate.name;
       if (subtitle) subtitle.textContent = category.title;
       const avatar = card.querySelector(".nominee-avatar");
+      const ranking = card.querySelector("select[data-rank]");
+      if (ranking) ranking.disabled = isSelf;
       if (avatar) {
         const next = candidate.photoUrl
           ? `<img src="${escapeHtml(candidate.photoUrl)}" alt="" loading="lazy">`
@@ -365,6 +420,12 @@ function startLiveCatalogRefresh() {
 async function loadBallot() {
   try {
     const result = await api("getBallot", { session: sessionToken });
+    if (!result.voterName) {
+      await renderVerification(true);
+      return;
+    }
+    currentVoterName = result.voterName;
+    sessionStorage.setItem("mpl-voter-name", result.voterName);
     renderBallot(result);
     startLiveCatalogRefresh();
   } catch (error) {
