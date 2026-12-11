@@ -6,7 +6,7 @@ if(document.querySelector('#practice')){
   document.querySelector('#print').onclick=()=>window.print();
 }else{
   const status=document.querySelector('#state');
-  const accessToken=location.pathname.match(/equipe-type-([a-f0-9]{64})\\.html$/)?.[1]||'';
+  const accessToken=location.pathname.split('/').pop().match(/^equipe-type-([a-f0-9]{64})[.]html$/)?.[1]||'';
   if(!accessToken){status.textContent='Lien d’équipe type invalide ou retiré.';throw new Error('Lien révoqué');}
   async function refresh(){
     try{
