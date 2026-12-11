@@ -1,7 +1,7 @@
 import { roster } from "./lineups.js";
 import { editor } from "./team-ui.js";
 import { exportButtons } from "./team-export.js";
-import { normalizePersonName } from "./identity.js";
+import { normalizePersonName, voterIdentityKey as participantKey } from "./identity.js";
 const teamStyle = document.createElement("link");
 teamStyle.rel = "stylesheet";
 teamStyle.href = "./team.css";
@@ -32,17 +32,6 @@ if (fragment) {
   try { inviteToken = decodeURIComponent(fragment[1]); } catch { inviteToken = ""; }
   window.history.replaceState({}, "", `${window.location.pathname}${window.location.search}`);
 }
-const participantKey = (value) => {
-  const key = normalizePersonName(value);
-  const aliases = new Map([
-    ["gaoussou diabagate", "gaoussou"], ["gaoussou diabate", "gaoussou"],
-    ["blaise loboue", "blaise"],
-    ["hossane kader", "kader"], ["dodji", "dodji d."],
-    ["jean-marcel tv", "tehui"], ["jean martial tehui", "tehui"],
-    ["zaha zokou", "zaha"],
-  ]);
-  return aliases.get(key) || key;
-};
 let currentVoterName = "";
 const escapeHtml = (value) => String(value).replace(/[&<>"']/g, (char) => ({
   "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;",
@@ -168,10 +157,11 @@ async function renderVerification(existingSession = false) {
   let voterNames = [];
   let selectedVoterName = "";
   let activeSuggestion = -1;
-  const canonicalName = (value) => voterNames.find((name) => normalizePersonName(name) === normalizePersonName(value)) || "";
+  const canonicalName = (value) => voterNames.find((name) => participantKey(name) === participantKey(value)) || "";
   const closeSuggestions = () => {
     suggestions.hidden = true;
     select.setAttribute("aria-expanded", "false");
+    select.removeAttribute("aria-activedescendant");
     activeSuggestion = -1;
   };
   const chooseName = (name) => {
@@ -183,10 +173,13 @@ async function renderVerification(existingSession = false) {
   };
   const showSuggestions = (query = "") => {
     const key = normalizePersonName(query);
-    const matches = voterNames.filter((name) => !key || normalizePersonName(name).includes(key)).slice(0, 12);
+    const matches = voterNames.filter((name) => !key || normalizePersonName(name).includes(key)
+      || participantKey(name) === participantKey(query)).slice(0, 12);
     suggestions.replaceChildren(...matches.map((name, index) => {
       const option = document.createElement("button");
       option.type = "button";
+      option.id = `voter-name-option-${index}`;
+      option.tabIndex = -1;
       option.className = "voter-name-option";
       option.setAttribute("role", "option");
       option.setAttribute("aria-selected", "false");
@@ -199,6 +192,7 @@ async function renderVerification(existingSession = false) {
     }));
     suggestions.hidden = matches.length === 0;
     select.setAttribute("aria-expanded", String(matches.length > 0));
+    select.removeAttribute("aria-activedescendant");
     activeSuggestion = -1;
   };
   try {
@@ -206,6 +200,11 @@ async function renderVerification(existingSession = false) {
     const result = await api("getVoterNames", source);
     existingIdentity = result.identityName || "";
     voterNames = result.names || [];
+    if (!voterNames.length) {
+      message.textContent = "Aucun nom n’est disponible pour ce lien. Demande ton lien nominatif à l’organisateur.";
+      message.classList.add("visible", "error");
+      return;
+    }
     select.disabled = false;
     if (existingIdentity) {
       const matched = canonicalName(existingIdentity);
@@ -224,14 +223,16 @@ async function renderVerification(existingSession = false) {
     showSuggestions(select.value);
   });
   select.addEventListener("focus", () => showSuggestions(select.value));
+  select.addEventListener("blur", closeSuggestions);
   select.addEventListener("keydown", (event) => {
+    if (suggestions.hidden && (event.key === "ArrowDown" || event.key === "ArrowUp")) showSuggestions(select.value);
     const options = [...suggestions.querySelectorAll(".voter-name-option")];
     if (event.key === "ArrowDown" && options.length) {
       event.preventDefault();
       activeSuggestion = (activeSuggestion + 1) % options.length;
     } else if (event.key === "ArrowUp" && options.length) {
       event.preventDefault();
-      activeSuggestion = (activeSuggestion - 1 + options.length) % options.length;
+      activeSuggestion = activeSuggestion <= 0 ? options.length - 1 : activeSuggestion - 1;
     } else if (event.key === "Enter" && activeSuggestion >= 0 && options[activeSuggestion]) {
       event.preventDefault();
       chooseName(options[activeSuggestion].dataset.voterName);
@@ -240,6 +241,7 @@ async function renderVerification(existingSession = false) {
       closeSuggestions();
       return;
     } else return;
+    select.setAttribute("aria-activedescendant", options[activeSuggestion].id);
     options.forEach((option, index) => {
       option.setAttribute("aria-selected", String(index === activeSuggestion));
       if (index === activeSuggestion) option.scrollIntoView({ block: "nearest" });
