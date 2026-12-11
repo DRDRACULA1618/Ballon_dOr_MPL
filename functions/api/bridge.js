@@ -83,7 +83,10 @@ async function ensureSchema(db) {
       active INTEGER NOT NULL DEFAULT 1,
       voted INTEGER NOT NULL DEFAULT 0,
       is_test INTEGER NOT NULL DEFAULT 0,
-      created_at TEXT NOT NULL
+      created_at TEXT NOT NULL,
+      identity_name TEXT,
+      identity_key TEXT,
+      link_sent INTEGER NOT NULL DEFAULT 0
     )`,
     `CREATE TABLE IF NOT EXISTS invite_links (
       token_hash TEXT PRIMARY KEY,
@@ -149,6 +152,13 @@ async function ensureSchema(db) {
   const existingLibraryColumns = new Set((libraryColumns.results || []).map((column) => column.name));
   if (!existingLibraryColumns.has('original_mime_type')) await db.prepare('ALTER TABLE photo_library ADD COLUMN original_mime_type TEXT').run();
   if (!existingLibraryColumns.has('original_data_base64')) await db.prepare('ALTER TABLE photo_library ADD COLUMN original_data_base64 TEXT').run();
+
+  const voterColumns = await db.prepare('PRAGMA table_info(voters)').all();
+  const existingVoterColumns = new Set((voterColumns.results || []).map((column) => column.name));
+  if (!existingVoterColumns.has('identity_name')) await db.prepare('ALTER TABLE voters ADD COLUMN identity_name TEXT').run();
+  if (!existingVoterColumns.has('identity_key')) await db.prepare('ALTER TABLE voters ADD COLUMN identity_key TEXT').run();
+  if (!existingVoterColumns.has('link_sent')) await db.prepare('ALTER TABLE voters ADD COLUMN link_sent INTEGER NOT NULL DEFAULT 0').run();
+  await db.prepare('CREATE UNIQUE INDEX IF NOT EXISTS idx_voters_identity_key ON voters(identity_key) WHERE identity_key IS NOT NULL').run();
 
   const linkColumns = await db.prepare('PRAGMA table_info(invite_links)').all();
   const existingColumns = new Set((linkColumns.results || []).map((column) => column.name));
@@ -276,6 +286,21 @@ function participantAlias(name) {
   return String(name || '').trim().normalize('NFC').toLocaleLowerCase('fr');
 }
 
+function voterIdentityAlias(name, categories) {
+  const key = participantAlias(String(name || '').replace(/\s+/g, ' '));
+  const knownAliases = new Map([
+    ['gaoussou diabagate', 'gaoussou'], ['gaoussou diabaté', 'gaoussou'],
+    ['blaise loboue', 'blaise'], ['blaise loboué', 'blaise'],
+    ['hossane kader', 'kader'],
+    ['dodji', 'dodji d.'],
+    ['jean-marcel tv', 'tehui'], ['jean martial tehui', 'tehui'],
+    ['zaha zokou', 'zaha'],
+  ]);
+  const alias = knownAliases.get(key);
+  if (alias) return alias;
+  return participantAlias(nomineeIdentity(name, categories) || name);
+}
+
 function withNomineePhotos(categories, rows, gallery) {
   const assignedPhotos = new Map();
   for (const photo of gallery) {
@@ -322,7 +347,7 @@ async function adminState(db, env, input, request) {
     db.prepare('SELECT COUNT(*) AS total FROM ballots WHERE is_test = 0').first(),
     db.prepare("SELECT COUNT(*) AS total FROM invite_links l JOIN voters v ON v.id = l.voter_id WHERE v.is_test = 0 AND v.active = 1 AND v.voted = 0 AND l.used = 0 AND l.expires_at > ? AND (SELECT value FROM settings WHERE key = 'is_open') = '1'").bind(new Date().toISOString()).first(),
     db.prepare('SELECT MAX(created_at) AS created_at FROM ballots WHERE is_test = 0').first(),
-    db.prepare('SELECT v.id AS id, v.name AS name, v.active AS active, v.voted AS voted, l.used AS used, l.expires_at AS expires_at, l.created_at AS created_at, l.token_ciphertext AS token_ciphertext, l.token_iv AS token_iv FROM invite_links l JOIN voters v ON v.id = l.voter_id WHERE v.is_test = 0 ORDER BY l.created_at DESC').all(),
+    db.prepare("SELECT v.id AS id, COALESCE(NULLIF(v.identity_name, ''), v.name) AS name, v.name AS stored_name, v.active AS active, v.voted AS voted, v.link_sent AS link_sent, l.used AS used, l.expires_at AS expires_at, l.created_at AS created_at, l.token_ciphertext AS token_ciphertext, l.token_iv AS token_iv FROM invite_links l JOIN voters v ON v.id = l.voter_id WHERE v.is_test = 0 ORDER BY l.created_at DESC").all(),
     db.prepare('SELECT nominee_id, updated_at FROM nominee_photos').all(),
     galleryQuery.all(),
   ]);
@@ -387,7 +412,7 @@ async function adminState(db, env, input, request) {
         url = origin + '/#t=' + encodeURIComponent(token);
       } catch { status = 'unrecoverable'; }
     } else if (status === 'available') status = 'unrecoverable';
-    return { id: row.id, name: row.name, status, url, expiresAt: row.expires_at, createdAt: row.created_at };
+    return { id: row.id, name: row.name, status, url, expiresAt: row.expires_at, createdAt: row.created_at, linkSent: Number(row.link_sent) === 1 };
   }));
   const nominationCount = categories.reduce((count, category) => count + category.nominees.length, 0);
   return reply({
@@ -433,16 +458,44 @@ async function createTestLink(db, env, input, request) {
 async function createOfficialLinks(db, env, input, request) {
   const auth = await requireAdmin(request, env, input);
   if (auth.error) return auth.error;
-  const requestedCount = Number(input.count ?? 7);
-  if (!Number.isSafeInteger(requestedCount) || requestedCount < 1 || requestedCount > 1000) {
-    return fail(400, 'Choisis entre 1 et 1 000 liens par création. Tu peux en ajouter autant de fois que nécessaire.');
+  const namedMode = Array.isArray(input.names);
+  let requestedNames = [];
+  if (namedMode) {
+    const seen = new Set();
+    requestedNames = input.names.map((value) => String(value || '').trim().replace(/\s+/g, ' ').slice(0, 100))
+      .filter((name) => {
+        const key = participantAlias(name);
+        if (!key || seen.has(key)) return false;
+        seen.add(key);
+        return true;
+      });
+    if (!requestedNames.length || requestedNames.length > 1000) return fail(400, 'Ajoute entre 1 et 1 000 noms uniques.');
+  }
+  let requestedCount = namedMode ? requestedNames.length : Number(input.count ?? 7);
+  if (!namedMode && (!Number.isSafeInteger(requestedCount) || requestedCount < 1 || requestedCount > 1000)) {
+    return fail(400, 'Choisis entre 1 et 1 000 liens par création.');
   }
   const settings = await getSettings(db);
+  const linkIdentityCategories = currentNominations(catalogFromSettings(settings).categories);
   const closesAtMs = Date.parse(settings.test_mode === '1' ? ballot.closesAt : settings.closes_at || ballot.closesAt);
   if (!Number.isFinite(closesAtMs) || closesAtMs <= Date.now()) return fail(409, 'La date de clôture du bulletin est passée ou invalide.');
   const totalExisting = await db.prepare('SELECT COUNT(*) AS total FROM invite_links l JOIN voters v ON v.id = l.voter_id WHERE v.is_test = 0').first();
   const existingCount = Number(totalExisting?.total || 0);
   if (existingCount > 0 && settings.is_open !== '1') return fail(409, 'Le scrutin est fermé. Aucun lien supplémentaire ne peut être activé.');
+  if (namedMode) {
+    const rosterRows = await db.prepare('SELECT name, identity_name FROM voters WHERE is_test = 0').all();
+    const existingNames = new Set((rosterRows.results || []).flatMap((row) => [row.name, row.identity_name]
+      .filter(Boolean).map((name) => voterIdentityAlias(String(name).replace(/\s+/g, ' '), linkIdentityCategories))));
+    const uniqueIdentities = new Set();
+    requestedNames = requestedNames.filter((name) => {
+      const identity = voterIdentityAlias(name, linkIdentityCategories);
+      if (existingNames.has(identity) || uniqueIdentities.has(identity)) return false;
+      uniqueIdentities.add(identity);
+      return true;
+    });
+    if (!requestedNames.length) return reply({ ok: true, expiresAt: new Date(closesAtMs).toISOString(), links: [], skipped: true });
+    requestedCount = requestedNames.length;
+  }
   const firstNumber = existingCount + 1;
   const createdAt = new Date().toISOString();
   const expiresAt = new Date(closesAtMs).toISOString();
@@ -452,7 +505,7 @@ async function createOfficialLinks(db, env, input, request) {
     const encrypted = await encryptInviteToken(token, String(env.ADMIN_SECRET || ''));
     links.push({
       token, tokenHash: await digest(token), tokenCiphertext: encrypted.tokenCiphertext, tokenIv: encrypted.tokenIv,
-      voterId: crypto.randomUUID(), name: 'Bulletin ' + String(firstNumber + index).padStart(3, '0'),
+      voterId: crypto.randomUUID(), name: namedMode ? requestedNames[index] : 'Bulletin ' + String(firstNumber + index).padStart(3, '0'),
     });
   }
   for (let start = 0; start < links.length; start += 100) {
@@ -474,6 +527,19 @@ async function createOfficialLinks(db, env, input, request) {
   ]);
   const origin = new URL(request.url).origin;
   return reply({ ok: true, expiresAt, links: links.map((link) => ({ id: link.voterId, name: link.name, url: origin + '/#t=' + encodeURIComponent(link.token) })) });
+}
+
+async function adminSetOfficialLinkSent(db, env, input, request) {
+  const auth = await requireAdmin(request, env, input);
+  if (auth.error) return auth.error;
+  const id = String(input.linkId || '');
+  if (!/^[0-9a-f-]{36}$/i.test(id)) return fail(400, 'Ce lien est invalide.');
+  const sent = input.sent === true || input.sent === 1 || input.sent === '1';
+  const result = await db.prepare('UPDATE voters SET link_sent = ? WHERE id = ? AND is_test = 0').bind(sent ? 1 : 0, id).run();
+  if (!result.meta?.changes) return fail(404, 'Ce lien nominatif est introuvable.');
+  await db.prepare("INSERT INTO audit (event_id, created_at, action, details_json) VALUES (?, ?, 'setOfficialLinkSent', ?)")
+    .bind(crypto.randomUUID(), new Date().toISOString(), JSON.stringify({ voterId: id, sent })).run();
+  return reply({ ok: true, sent });
 }
 
 async function disableOfficialLink(db, env, input, request) {
@@ -745,6 +811,79 @@ async function adminResults(db, env, input, request) {
     }),
   });
 }
+function nomineeIdentity(value, categories) {
+  const key = participantAlias(String(value || '').replace(/\s+/g, ' '));
+  if (!key || key.length > 100) return '';
+  for (const category of categories) {
+    const nominee = category.nominees.find(candidate => participantAlias(candidate.name) === key);
+    if (nominee) return nominee.name.trim().replace(/\s+/g, ' ');
+  }
+  return '';
+}
+
+async function assignVoterIdentity(db, voterId, proposedName, categories) {
+  const existing = await db.prepare('SELECT name, identity_name, identity_key FROM voters WHERE id = ? AND is_test = 0').bind(voterId).first();
+  if (!existing) return { error: fail(404, 'Ce lien de vote est introuvable.') };
+  const linkedName = String(existing.name || '').trim().replace(/\s+/g, ' ');
+  const isGenericLink = /^Bulletin \d+$/i.test(linkedName);
+  const roster = await db.prepare("SELECT COALESCE(NULLIF(identity_name, ''), name) AS name FROM voters WHERE is_test = 0 AND active = 1 AND COALESCE(NULLIF(identity_name, ''), name) <> '' AND (identity_name IS NOT NULL OR name NOT GLOB 'Bulletin [0-9]*')").all();
+  const identityName = (roster.results || []).map((row) => String(row.name || '').trim().replace(/\s+/g, ' '))
+    .find((name) => participantAlias(name) === participantAlias(proposedName));
+  if (!identityName || (!isGenericLink && participantAlias(identityName) !== participantAlias(linkedName))) {
+    return { error: fail(400, 'Choisis le nom associé à ce lien personnel.') };
+  }
+  const identityKey = voterIdentityAlias(identityName, categories);
+  if (existing.identity_key) {
+    if (existing.identity_key !== identityKey) return { error: fail(409, 'Ce lien est déjà associé à un autre nom.') };
+    return { identityName, identityKey };
+  }
+  const duplicate = await db.prepare('SELECT id FROM voters WHERE identity_key = ? AND id <> ? LIMIT 1').bind(identityKey, voterId).first();
+  if (duplicate) return { error: fail(409, 'Ce nom est déjà associé à un autre bulletin. Vérifie ton nom auprès de l’organisateur.') };
+  try {
+    const result = await db.prepare('UPDATE voters SET identity_name = ?, identity_key = ? WHERE id = ? AND identity_key IS NULL')
+      .bind(identityName, identityKey, voterId).run();
+    if (result.meta?.changes) return { identityName, identityKey };
+  } catch (error) {
+    if (/unique constraint/i.test(error?.message || '')) return { error: fail(409, 'Ce nom est déjà associé à un autre bulletin. Vérifie ton nom auprès de l’organisateur.') };
+    throw error;
+  }
+  const current = await db.prepare('SELECT identity_name, identity_key FROM voters WHERE id = ?').bind(voterId).first();
+  if (current?.identity_key === identityKey) return { identityName: current.identity_name, identityKey };
+  return { error: fail(409, 'Ce lien est déjà associé à un autre nom.') };
+}
+
+async function voterChoices(db, input) {
+  const token = String(input.token || '');
+  const session = String(input.session || '');
+  let voterId = '';
+  if (token && /^[a-f0-9]{64}$/i.test(token)) {
+    const tokenHash = await digest(token);
+    const row = await db.prepare(`SELECT v.id, v.identity_name, v.identity_key, v.active, v.voted, v.is_test,
+      l.used, l.expires_at FROM invite_links l JOIN voters v ON v.id=l.voter_id WHERE l.token_hash=?`).bind(tokenHash).first();
+    if (!row || row.active !== 1 || row.voted === 1 || row.used === 1 || Date.parse(row.expires_at) <= Date.now()) return fail(410, 'Ce lien a expiré ou a déjà servi à voter.');
+    voterId = row.id;
+  } else if (/^[a-f0-9]{64}$/i.test(session)) {
+    const hash = await digest(session);
+    const row = await db.prepare(`SELECT v.id, v.identity_name, v.identity_key, v.active, v.voted, v.is_test,
+      s.expires_at AS session_expires, s.used AS session_used, l.expires_at AS link_expires, l.used AS link_used
+      FROM sessions s JOIN invite_links l ON l.token_hash=s.link_hash JOIN voters v ON v.id=s.voter_id
+      WHERE s.session_hash=?`).bind(hash).first();
+    if (!row || row.active !== 1 || row.voted === 1 || row.session_used === 1 || row.link_used === 1 ||
+      Date.parse(row.session_expires) <= Date.now() || Date.parse(row.link_expires) <= Date.now()) return fail(410, 'Cette session a expiré.');
+    voterId = row.id;
+  } else return fail(401, 'Ouvre ton lien personnel pour choisir ton nom.');
+  const settings = await getSettings(db);
+  if (settings.is_open !== '1' || Date.parse(settings.closes_at || '') <= Date.now()) return fail(410, 'La période du scrutin est terminée.');
+  const catalog = catalogFromSettings(settings);
+  const nameRows = await db.prepare(`SELECT DISTINCT COALESCE(NULLIF(identity_name, ''), name) AS name FROM voters
+    WHERE is_test = 0 AND active = 1 AND COALESCE(NULLIF(identity_name, ''), name) <> ''
+      AND (identity_name IS NOT NULL OR name NOT GLOB 'Bulletin [0-9]*')
+    ORDER BY name COLLATE NOCASE`).all();
+  const names = (nameRows.results || []).map((row) => row.name);
+  const current = await db.prepare('SELECT identity_name FROM voters WHERE id = ?').bind(voterId).first();
+  return reply({ ok: true, names, identityName: current?.identity_name || '' });
+}
+
 async function claimInvite(db, input) {
   const token = String(input.token || "");
   if (!/^[a-f0-9]{64}$/i.test(token)) return fail(401, "Lien invalide ou expiré.");
@@ -761,6 +900,9 @@ async function claimInvite(db, input) {
       || settings.is_open !== "1" || Date.parse(settings.closes_at || "") <= Date.now()) {
     return fail(410, "Ce lien a expiré ou a déjà servi à voter.");
   }
+  const catalog = catalogFromSettings(settings);
+  const identity = await assignVoterIdentity(db, row.voter_id, input.voterName, catalog.categories);
+  if (identity.error) return identity.error;
 
   const session = randomToken();
   const sessionHash = await digest(session);
@@ -772,17 +914,35 @@ async function claimInvite(db, input) {
     WHERE EXISTS (
       SELECT 1 FROM invite_links l JOIN voters v ON v.id = l.voter_id
       WHERE l.token_hash = ? AND l.used = 0 AND l.expires_at > ? AND v.voted = 0 AND v.active = 1 AND v.is_test = ?
+        AND v.identity_key = ?
     )
-  `).bind(sessionHash, row.voter_id, tokenHash, expiresAt, now, tokenHash, now, Number(row.is_test)).run();
+  `).bind(sessionHash, row.voter_id, tokenHash, expiresAt, now, tokenHash, now, Number(row.is_test), identity.identityKey).run();
   if (!created.meta?.changes) return fail(410, "Ce lien a expiré ou a déjà servi à voter.");
-  return reply({ ok: true, session, expiresAt });
+  return reply({ ok: true, session, voterName: identity.identityName, expiresAt });
+}
+
+async function setVoterIdentity(db, input) {
+  const sessionHash = await digest(String(input.session || ''));
+  const row = await db.prepare(`SELECT v.id, v.active, v.voted, v.is_test, s.used AS session_used, s.expires_at AS session_expires,
+    l.used AS link_used, l.expires_at AS link_expires
+    FROM sessions s JOIN invite_links l ON l.token_hash=s.link_hash JOIN voters v ON v.id=s.voter_id
+    WHERE s.session_hash=?`).bind(sessionHash).first();
+  const settings = await getSettings(db);
+  if (!row || row.active !== 1 || row.voted === 1 || row.session_used === 1 || row.link_used === 1
+    || Date.parse(row.session_expires) <= Date.now() || Date.parse(row.link_expires) <= Date.now()
+    || settings.test_mode !== String(row.is_test) || settings.is_open !== '1' || Date.parse(settings.closes_at || '') <= Date.now()) {
+    return fail(410, 'Ce lien a expiré ou a déjà servi à voter.');
+  }
+  const identity = await assignVoterIdentity(db, row.id, input.voterName, catalogFromSettings(settings).categories);
+  if (identity.error) return identity.error;
+  return reply({ok:true, voterName:identity.identityName});
 }
 
 async function getBallot(db, input) {
   const sessionHash = await digest(String(input.session || ''));
   const row = await db.prepare(`
     SELECT s.expires_at AS session_expires, s.used AS session_used,
-      l.expires_at AS link_expires, l.used AS link_used, v.voted, v.active, v.is_test
+      l.expires_at AS link_expires, l.used AS link_used, v.voted, v.active, v.is_test, v.identity_name
     FROM sessions s JOIN invite_links l ON l.token_hash = s.link_hash
     JOIN voters v ON v.id = s.voter_id WHERE s.session_hash = ?
   `).bind(sessionHash).first();
@@ -800,14 +960,14 @@ async function getBallot(db, input) {
     db.prepare('SELECT id, assigned_alias FROM photo_library WHERE assigned_alias IS NOT NULL ORDER BY created_at DESC, id').all(),
   ]);
   const categories = withNomineePhotos(catalog.categories, photoRows.results || [], libraryRows.results || []);
-  return reply({ ok: true, title: settings.title || catalog.title || ballot.title, closesAt: settings.closes_at, categories: currentNominations(categories), players: roster(categories), serverTime: Date.now() });
+  return reply({ ok: true, title: settings.title || catalog.title || ballot.title, closesAt: settings.closes_at, categories: currentNominations(categories), players: roster(categories), voterName: row.identity_name || "", serverTime: Date.now() });
 }
 async function submitBallot(db, input) {
   const sessionToken = String(input.session || "");
   if (!/^[a-f0-9]{64}$/i.test(sessionToken)) return fail(401, "La session de vote a expiré.");
   const sessionHash = await digest(sessionToken);
   const sessionInfo = await db.prepare(`
-    SELECT v.is_test FROM sessions s
+    SELECT v.is_test, v.identity_name, v.identity_key FROM sessions s
     JOIN invite_links l ON l.token_hash = s.link_hash
     JOIN voters v ON v.id = s.voter_id
     WHERE s.session_hash = ?
@@ -819,10 +979,20 @@ async function submitBallot(db, input) {
     return fail(410, "La période du scrutin est terminée.");
   }
   const catalog = catalogFromSettings(settings);
-  const selectionError = validateSelections(input.selections, currentNominations(catalog.categories));
+  if (!sessionInfo.identity_key) return fail(400, "Choisis ton nom avant de voter.");
+  const votingCategories = currentNominations(catalog.categories);
+  const selectionError = validateSelections(input.selections, votingCategories);
   if (selectionError) return fail(400, selectionError);
+  for (const category of votingCategories) {
+    const self = category.nominees.find(nominee => voterIdentityAlias(nominee.name, votingCategories) === sessionInfo.identity_key);
+    if (!self) continue;
+    const choice = input.selections[category.id];
+    if (category.id === BALLON_DOR ? choice.includes(self.id) : choice === self.id) {
+      return fail(400, 'Tu ne peux pas voter pour ton propre nom.');
+    }
+  }
   const team = input.lineup;
-  if (team != null && !validLineup(team, roster(catalog.categories))) return fail(400, "Choisis dix joueurs de champ différents. Le gardien est facultatif.");
+  if (team != null && !validLineup(team, roster(catalog.categories).filter(player => voterIdentityAlias(player.name, votingCategories) !== sessionInfo.identity_key))) return fail(400, "Choisis dix joueurs de champ différents. Le gardien est facultatif.");
   const ballotId = crypto.randomUUID();
   const createdAt = new Date().toISOString();
   const catalogHash = await digest(JSON.stringify(catalog));
@@ -909,12 +1079,15 @@ export async function onRequestPost({ request, env }) {
     }
     await ensureSchema(env.DB);
     switch (String(input.action || "")) {
+      case "getVoterNames": return await voterChoices(env.DB, input);
+      case "setVoterIdentity": return await setVoterIdentity(env.DB, input);
       case "claimInvite": return await claimInvite(env.DB, input);
       case "getBallot": return await getBallot(env.DB, input);
       case "submitBallot": return await submitBallot(env.DB, input);
       case "adminState": return await adminState(env.DB, env, input, request);
       case "adminCreateTestLink": return await createTestLink(env.DB, env, input, request);
       case "adminCreateOfficialLinks": return await createOfficialLinks(env.DB, env, input, request);
+      case "adminSetOfficialLinkSent": return await adminSetOfficialLinkSent(env.DB, env, input, request);
       case "adminDisableOfficialLink": return await disableOfficialLink(env.DB, env, input, request);
       case "adminUpdateNomineeName": return await adminUpdateNomineeName(env.DB, env, input, request);
       case "adminSetNomineePhoto": return await adminSetNomineePhoto(env.DB, env, input, request);
