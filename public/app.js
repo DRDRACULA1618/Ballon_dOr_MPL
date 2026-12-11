@@ -32,9 +32,9 @@ if (fragment) {
   window.history.replaceState({}, "", `${window.location.pathname}${window.location.search}`);
 }
 const participantKey = (value) => {
-  const key = String(value || "").trim().replace(/\s+/g, " ").normalize("NFC").toLocaleLowerCase("fr");
+  const key = String(value || "").trim().replace(/\s+/g, " ").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLocaleLowerCase("fr");
   const aliases = new Map([
-    ["gaoussou diabagate", "gaoussou"], ["gaoussou diabaté", "gaoussou"],
+    ["gaoussou diabagate", "gaoussou"], ["gaoussou diabate", "gaoussou"],
     ["blaise loboue", "blaise"], ["blaise loboué", "blaise"],
     ["hossane kader", "kader"], ["dodji", "dodji d."],
     ["jean-marcel tv", "tehui"], ["jean martial tehui", "tehui"],

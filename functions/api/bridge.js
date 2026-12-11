@@ -287,9 +287,9 @@ function participantAlias(name) {
 }
 
 function voterIdentityAlias(name, categories) {
-  const key = participantAlias(String(name || '').replace(/\s+/g, ' '));
+  const key = participantAlias(String(name || '').replace(/\s+/g, ' ')).normalize('NFD').replace(/[\u0300-\u036f]/g, '');
   const knownAliases = new Map([
-    ['gaoussou diabagate', 'gaoussou'], ['gaoussou diabaté', 'gaoussou'],
+    ['gaoussou diabagate', 'gaoussou'], ['gaoussou diabate', 'gaoussou'],
     ['blaise loboue', 'blaise'], ['blaise loboué', 'blaise'],
     ['hossane kader', 'kader'],
     ['dodji', 'dodji d.'],
